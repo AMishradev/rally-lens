@@ -185,9 +185,9 @@
       <div class="question-body">
         <label id="areaInfo" for="question"></label>
         <textarea id="question" rows="2" required maxlength="1500" placeholder="Who covers this seam?"></textarea>
-        <div class="ask-mode"><select id="coachMode" aria-label="Coach model"><option value="deep">Deep</option><option value="quick">Quick</option></select>
+        <div class="ask-mode"><select id="coachMode" aria-label="Coach model"><option value="quick" selected>Quick</option><option value="deep">Deep</option></select>
           <button id="submit">Ask OpenAI</button></div>
-        <small>Uses API credits for nearby frames, lineups and your board. Deep can take longer and cost more.</small>
+        <small>Each question uses 1–3 API requests. Quick is the low-cost default. Deep uses more reasoning and can cost more.</small>
         <div id="response" hidden>
           <div class="response-actions">
             <button type="button" id="return" title="Return to this frame"></button>

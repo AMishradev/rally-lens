@@ -604,6 +604,7 @@ function closeAsk() {
   updateSetup();
   area = null;
   $('ask').hidden = true;
+  $('coachMode').value = 'quick';
   $('response').hidden = true;
   $('answer').textContent = '';
   $('saveStatus').textContent = '';

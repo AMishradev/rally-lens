@@ -4,10 +4,21 @@ import {analysisRequest,models} from './coach.js';
 import {advance} from './match.js';
 import {parisReceive,openingMarkers,parisShape} from './paris.js';
 
+test('Quick and jersey reads use Luna by default and Deep requires explicit selection',()=>{
+  for (const mode of [undefined,'quick','unknown']) {
+    const body=analysisRequest({mode,input:[]},{OPENAI_MODEL:'gpt-4.1-mini'});
+    assert.equal(body.model,'gpt-6-luna');
+    assert.equal(body.reasoning.effort,'medium');
+    assert.equal(body.max_output_tokens,5500);
+  }
+  assert.equal(analysisRequest({kind:'jerseys',input:[]},{}).model,'gpt-6-luna');
+  assert.equal(analysisRequest({input:[]},{OPENAI_QUICK_MODEL:'custom'}).model,'custom');
+});
+
 test('deep coaching overrides the old sample model and keeps tool turns stateless',()=>{
-  const request={input:[{role:'user',content:[]}],tools:[{type:'function',name:'nearby_frames'}]};
+  const request={mode:'deep',input:[{role:'user',content:[]}],tools:[{type:'function',name:'nearby_frames'}]};
   const body=analysisRequest(request,{OPENAI_MODEL:'gpt-4.1-mini'});
-  assert.equal(body.model,'gpt-6.3-astra');
+  assert.equal(body.model,'gpt-6.1-terra');
   assert.equal(body.reasoning.effort,'high');
   assert.equal(body.store,false);
   assert.equal(body.tool_choice,'auto');

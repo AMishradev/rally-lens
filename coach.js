@@ -3,9 +3,9 @@
 export function models(env) {
   const legacy=env.OPENAI_MODEL;
   return {
-    deep:env.OPENAI_COACH_MODEL || (legacy && legacy!=='gpt-4.1-mini' ? legacy : 'gpt-6.3-astra'),
-    quick:env.OPENAI_QUICK_MODEL || 'gpt-6.1-terra',
-    jerseys:env.OPENAI_JERSEY_MODEL || 'gpt-6.1-terra'
+    quick:env.OPENAI_QUICK_MODEL || 'gpt-6-luna',
+    deep:env.OPENAI_COACH_MODEL || (legacy && legacy!=='gpt-4.1-mini' ? legacy : 'gpt-6.1-terra'),
+    jerseys:env.OPENAI_JERSEY_MODEL || 'gpt-6-luna'
   };
 }
 
@@ -22,7 +22,8 @@ const jerseyFormat={type:'json_schema',name:'jerseys',strict:true,schema:{
 }};
 
 export function analysisRequest({input,tools,finish,kind,mode},env=process.env) {
-  const jerseys=kind==='jerseys', quick=mode==='quick';
+  // Require an explicit Deep selection, including from older clients.
+  const jerseys=kind==='jerseys', quick=mode!=='deep';
   const model=models(env)[jerseys?'jerseys':quick?'quick':'deep'];
   const reasoning=/^(gpt-[5-9]|o[134])/.test(model);
   const options=jerseys ? {instructions:readInstructions,text:{format:jerseyFormat}} :

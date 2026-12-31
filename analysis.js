@@ -18,7 +18,7 @@ function jpeg(video,x,y,w,h,maxWidth){
   c.getContext('2d').drawImage(video,x,y,w,h,0,0,c.width,c.height);
   return {type:'image',mimeType:'image/jpeg',data:c.toDataURL('image/jpeg',0.85).split(',')[1]};
 }
-export async function analyze(url,selection,question,formation,signal,progress,match=null,mode='deep'){
+export async function analyze(url,selection,question,formation,signal,progress,match=null,mode='quick'){
   const video=document.createElement('video');video.muted=true;video.preload='auto';
   const server=new McpServer({name:'rally-frames',version:'1.0'});
   const client=new Client({name:'rally-lens',version:'1.0'});

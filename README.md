@@ -77,7 +77,7 @@ Create a plain text `.env` beside package.json on the machine running the server
 
     OPENAI_API_KEY=your-key-here
 
-**Deep** defaults to `gpt-6.3-astra` with high reasoning. **Quick** uses `gpt-6.1-terra` with medium reasoning. **Read jerseys** uses Terra with low reasoning and strict structured output. Model access depends on your API project. Deep can use substantially more time and credits. See the [OpenAI model catalog](https://developers.openai.com/api/docs/models) and [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning).
+**Quick** is the default. It uses `gpt-6-luna` with medium reasoning. Choose **Deep** for `gpt-6.1-terra` with high reasoning on harder tactical questions. Closing the panel resets it to Quick. **Read jerseys** uses Luna with low reasoning and strict structured output. Model access depends on your API project. Deep can use substantially more time and credits. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing) and the [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning).
 
 To override defaults, set `OPENAI_COACH_MODEL`, `OPENAI_QUICK_MODEL` or `OPENAI_JERSEY_MODEL` in `.env`. Use a Responses API model with image input and function calling for the coach. Custom legacy `OPENAI_MODEL` values are retained for Deep unless overridden, except for the old starter value `gpt-4.1-mini`, which is upgraded automatically. Set `OPENAI_COACH_MODEL=gpt-4.1-mini` to explicitly select that older model.
 
