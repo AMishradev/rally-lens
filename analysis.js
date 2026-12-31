@@ -10,7 +10,7 @@ export function eventOnce(el, name, action) {
     const timer=setTimeout(fail,12000);el.addEventListener(name,ok);el.addEventListener('error',fail);action();
   });
 }
-function jpeg(video,x,y,w,h,maxWidth){
+export function jpeg(video,x,y,w,h,maxWidth){
   const c=document.createElement('canvas');
   const scale = Math.min(1,maxWidth/Math.max(w,h));
   c.width = Math.max(1,Math.round(w*scale));

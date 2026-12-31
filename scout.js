@@ -3,7 +3,7 @@ import {rotationRead,receiveRead} from './reads.js';
 import {parisReceive,parisShape} from './paris.js';
 import {describePoint, numberOf, timeline, stateAt, expectedLayout, trackingPolicy, validReadings} from './match.js';
 import {suggestions,fitLineup} from './tracker.js';
-import {readJerseys} from './analysis.js';
+import {eventOnce,readJerseys} from './analysis.js';
 
 const $=id=>document.getElementById(id);
 const el=(tag,text,cls)=>{
@@ -50,10 +50,15 @@ function miniature(receive) {
 
 export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view,detectFrame,markers,accept,show,stopEditing}) {
   let key, data, history=[], active, current={}, corners=null, reading=null;
+  let parisRecording=false,logging=false;
   const time=()=>video.currentTime;
-  function save() {
-    try { localStorage.setItem(key,JSON.stringify(data)); }
-    catch { status('Browser storage full. Changes to match tracking are only in memory.'); }
+  function save(next=data,strict=false) {
+    try { localStorage.setItem(key,JSON.stringify(next)); }
+    catch {
+      if (strict) throw Error('Could not save match tracking in this browser. No changes made.');
+      status('Browser storage full. Changes to match tracking are only in memory.');
+    }
+    data=next;
   }
   function load(id) {
     key=id+':scouting';
@@ -61,7 +66,8 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     try { data=JSON.parse(localStorage.getItem(key)); } catch {}
     data ??= {events:[],receives:[],corners:null};
     history=timeline(data.events);
-    $('preset').hidden=!id.includes(',488922127,') && !/(france.*poland|poland.*france|fra.*pol[._ -])/i.test(id);
+    parisRecording=id.includes(',488922127,') || /(france.*poland|poland.*france|fra.*pol[._ -])/i.test(id);
+    $('preset').hidden=!parisRecording;
     $('preset').textContent=data.events.some(e=>e.paris) ? 'Go to 1:24' : 'France–Poland · 1:24';
     active=undefined;
     corners=null;
@@ -129,16 +135,16 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     reset();
     view();
   }
-  function update(events) {
-    history=timeline(events);
-    data.events=history.map(item=>item.event);
-    save();
+  function update(events,strict=false,court=data.corners) {
+    const next=timeline(events);
+    save({...data,events:next.map(item=>item.event),corners:court},strict);
+    history=next;
     sync(time(),true);
   }
-  function record(event) {
+  function record(event,strict=false) {
     video.pause();
     stopEditing();
-    update([...data.events,{...event,t:time(),id:crypto.randomUUID()}]);
+    update([...data.events,{...event,t:time(),id:crypto.randomUUID()}],strict);
   }
   function eventTitle(item) {
     const {event,state}=item;
@@ -152,50 +158,150 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
   function lastPoint() {
     return history.findLast(({event})=>event.t<=time()+.002 && event.type==='point');
   }
-  function award(winner) {
-    try {
-      if (!active || !pause()) return;
-      if(history.some(({event})=>sameTime(event.t,time()) && ['point','sideout'].includes(event.type))) {
-        throw Error('Point already logged here. Undo it or advance to the next rally.');
+  // Both the UI and external controllers use the same timeline validation.
+  // Only the local UI can confirm edits over existing work.
+  async function perform(action,args,strict,signal) {
+    signal?.throwIfAborted();
+    if (!['point','undo_point','log_receive','paris_preset','substitute'].includes(action)) throw Error('Unknown match action.');
+    const fields=action==='substitute' ? ['side','zone','label','passer'] : action==='point' ? ['side'] : [];
+    if (!args || typeof args!=='object' || Array.isArray(args) ||
+        Object.keys(args).some(k=>!fields.includes(k))) throw Error('Unexpected match arguments.');
+    if (fields.includes('side') && !['near','far'].includes(args.side)) throw Error('Choose the near or far side.');
+    if (action==='substitute') {
+      if (!Number.isInteger(args.zone) || args.zone<1 || args.zone>6) throw Error('Choose a whole-number zone from 1 to 6.');
+      if (typeof args.label!=='string' || !args.label.trim() || args.label.trim().length>24) {
+        throw Error('Use an incoming jersey or name of 1 to 24 characters.');
       }
-      const previous=active;
-      record({type:'point',winner});
-      status(describePoint(previous,active));
-    } catch(error) {status(error.message);}
-  }
-  $('wonNear').onclick=()=>award('near');
-  $('wonFar').onclick=()=>award('far');
-  $('undoPoint').onclick=()=>{
-    const point=lastPoint();
-    if (!point) return;
-    try {
-      video.pause();
-      update(data.events.filter(e=>e!==point.event));
+      if (args.passer!==undefined && typeof args.passer!=='boolean') throw Error('Passer must be true or false.');
+    }
+    if (!data || !video.videoWidth) throw Error('Open a recording first.');
+    if (video.seeking) throw Error('Wait for the current seek to finish.');
+    if (logging) throw Error('Wait for the receive to finish saving.');
+    if (reading) throw Error('Wait for the jersey check to finish.');
+    if (strict && corners) throw Error('Finish marking the court first.');
+    if (action==='paris_preset') return preset(strict,signal);
+    video.pause();
+    const t=time();
+    sync(t);
+    if (!active) throw Error('Save a starting lineup at or before this frame first.');
+    if (action==='log_receive') return logReceive(strict,signal);
+    if (action==='substitute') {
+      const {side,zone,label,passer=false}=args;
+      const team=side==='near'?active:active.far;
+      if (!team) throw Error('Save a lineup for this side first.');
+      const slot=team.players.findIndex(p=>p.zone===zone);
+      const outgoing=team.players[slot],incoming=player(label,passer);
+      if (!outgoing || outgoing.libero) throw Error('Return the original player before replacing a libero.');
+      const regular=team.players.find(p=>p.libero)?.replaced;
+      if ([outgoing,regular,team.autoLibero?.player].some(p=>p && (p.label===incoming.label ||
+          (incoming.number && incoming.number===p.number)))) {
+        throw Error('Choose a different player who is outside the current lineup and libero exchange.');
+      }
+      record({type:'sub',side,slot,player:incoming},strict);
+      status(incoming.label+' replaced '+outgoing.label+' in Z'+zone+' at '+stamp(t)+'.');
+      return {action,time:t,side,zone,outgoing:outgoing.label,incoming:incoming.label,passer};
+    }
+    if (action==='undo_point') {
+      const point=lastPoint();
+      if (!point) throw Error('There is no point to undo at or before this frame.');
+      update(data.events.filter(e=>e!==point.event),strict);
       status('Removed the point at '+stamp(point.event.t)+'.');
-    } catch(error) {status(error.message);}
-  };
+      return {action,time:point.event.t,side:point.event.winner};
+    }
+    if (history.some(({event})=>sameTime(event.t,t) && ['point','sideout'].includes(event.type))) {
+      throw Error('Point already logged here. Undo it or advance to the next rally.');
+    }
+    const previous=active;
+    record({type:'point',winner:args.side},strict);
+    const description=describePoint(previous,active);
+    status(description);
+    return {action,time:t,side:args.side,description};
+  }
+  const control=(action,args={},signal)=>perform(action,args,true,signal);
+  const handle=(action,args={})=>()=>perform(action,args,false).catch(error=>status(error.message));
+  $('wonNear').onclick=handle('point',{side:'near'});
+  $('wonFar').onclick=handle('point',{side:'far'});
+  $('undoPoint').onclick=handle('undo_point');
   $('ends').onclick=()=>{
     try {
       record({type:'ends'});
       status(active.team+' is now near. Check the lineups and starting server for the new set.');
     } catch(error) {status(error.message);}
   };
-  $('preset').onclick=()=>{
-    if (!pause()) return;
-    if (video.duration<=84) return status('This preset needs the full end-line recording.');
-    if (data.events.some(e=>e.paris)) return go(84);
-    if (data.events.length && !confirm('Add both teams at 1:24 and use the end-line court for this recording? Your other timestamped edits will stay in place.')) return;
-    try {
+  function hasSetup() {
+    return data.events.length || data.receives.length || data.corners || rows.some((row,i)=>
+      row.keys?.length || (row.label!=null && row.label!==String(i+1)) || (row.pass!=null && row.pass!==(i>=3)));
+  }
+  function startMatch({near,far,serving,corners:floor}={}) {
+    if (!data || !video.videoWidth || !video.paused || video.seeking || video.readyState<2) {
+      throw Error('Open a recording and pause on a decoded frame first.');
+    }
+    if (logging || reading || corners) throw Error('Finish the current tracking edit first.');
+    if (hasSetup()) throw Error('This recording already has setup or tracking. Edit it in Rally Lens instead.');
+    if (!['near','far'].includes(serving)) throw Error('Choose which side serves first.');
+    const zone=n=>Number.isInteger(n) && n>=1 && n<=6;
+    const text=(s,max)=>typeof s==='string' && s.trim().length>0 && s.trim().length<=max;
+    function lineup(spec) {
+      if (!text(spec?.team,40)) throw Error('Enter a team name of 1 to 40 characters.');
+      const {players,passers,rotation=1,setter,shirt,contrast,libero}=spec;
+      if (!Array.isArray(players) || players.length!==6 || !players.every(name=>text(name,24))) {
+        throw Error('Enter six regular players in zone order, each with a jersey or name of 1 to 24 characters.');
+      }
+      if (!zone(rotation) || (setter!==undefined && !zone(setter))) throw Error('Rotation and setter zone must be from 1 to 6.');
+      if (!Array.isArray(passers) || !passers.every(zone) || new Set(passers).size!==passers.length) {
+        throw Error('Enter distinct passing zones from 1 to 6.');
+      }
+      if ([shirt,contrast].some(c=>c!==undefined && !colours.includes(c))) throw Error('Choose a supported jersey colour.');
+      const result={team:spec.team.trim(),rotation,shirt:colours.indexOf(shirt),contrast:colours.indexOf(contrast),
+        players:players.map((name,i)=>({...player(name,passers.includes(i+1)),zone:i+1,role:setter===i+1?'S':undefined}))};
+      if (libero!==undefined) {
+        if (!zone(libero?.middle) || !text(libero.label,24)) throw Error('Enter a libero and a middle blocker’s zone from 1 to 6.');
+        const middle=libero.middle-1,slots=[middle,(middle+3)%6];
+        if (slots.includes(setter-1)) throw Error('The setter cannot also be an automatic middle blocker.');
+        result.autoLibero={slots,player:player(libero.label,true)};
+      }
+      return result;
+    }
+    if (floor!==undefined) {
+      if (!Array.isArray(floor) || floor.length!==4 || !floor.every(p=>[p?.x,p?.y].every(n=>Number.isFinite(n) && n>=0 && n<=1))) {
+        throw Error('Use four court corners with x and y between 0 and 1.');
+      }
+      calibrate(floor);
+    }
+    const event={type:'start',id:crypto.randomUUID(),t:time(),serving,...lineup(near)};
+    if (far!==undefined) event.far=lineup(far);
+    // update validates both lineups and computes automatic exchanges before
+    // storing the event and calibration together.
+    update([event],true,floor ? floor.map(({x,y})=>({x,y})) : null);
+    stopEditing();
+    status('Saved the starting lineup at '+stamp(event.t)+'.');
+    return {action:'start_match',time:event.t,near:event.team,far:event.far?.team,serving,calibrated:Boolean(floor)};
+  }
+  async function preset(strict,signal) {
+    if (!parisRecording || !Number.isFinite(video.duration) || video.duration<=84) {
+      throw Error('This preset needs the full France–Poland end-line recording.');
+    }
+    const existing=data.events.some(e=>e.paris);
+    if (!existing && hasSetup()) {
+      if (strict) throw Error('This recording has existing setup or tracking. Use the preset button in Rally Lens to review the change.');
+      if (!confirm('Add both teams at 1:24 and use the end-line court for this recording? Your other timestamped edits will stay in place.')) return;
+    }
+    const original=data;
+    go(84);
+    if (video.seeking) await eventOnce(video,'seeked',()=>{});
+    signal?.throwIfAborted();
+    if (data!==original || !sameTime(time(),84) || (strict && !existing && hasSetup())) {
+      throw Error('The recording or setup changed before the preset could be applied.');
+    }
+    if (!existing) {
       const event={...parisReceive(),id:crypto.randomUUID(),t:84,paris:true};
-      const events=[...data.events,event];
-      timeline(events);
-      data.corners=endLine;
-      update(events);
+      update([...data.events,event],strict,endLine);
       $('preset').textContent='Go to 1:24';
-      go(84);
       status('Poland #99 serves. Watch #11 release from Z6, then tap + France when they win the point.');
-    } catch(error) {status(error.message);}
-  };
+    }
+    return {action:'paris_preset',time:84,installed:!existing};
+  }
+  $('preset').onclick=handle('paris_preset');
   function renderHistory() {
     $('notebook').hidden=!history.length && !data.receives.length;
     $('changes').replaceChildren();
@@ -485,16 +591,18 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     } catch (error) {message(error.message);}
     finally {if (token===reading) {reading=null;$('read').disabled=false;}}
   };
-  $('log').onclick=async()=>{
-    if (!pause()) return;
-    if (reading) return status('Wait for the jersey check to finish.');
-    const t=time(), team=active;
+  async function logReceive(strict,signal) {
+    const t=time(),team=active;
+    if (strict && data.receives.some(r=>sameTime(r.t,t))) throw Error('A receive is already saved at this frame.');
     const lineup=markers();
-    if (!lineup.some(m=>m.point)) return status('Wait for detections or place a ring first.');
+    if (!lineup.some(m=>m.point)) throw Error('Wait for detections or place a ring first.');
+    logging=true;
     $('log').disabled=true;
     try {
+      // Detection only adds appearance samples. Placed rings work without it.
       const people=await detectFrame().catch(()=>[]);
-      if (!sameTime(t,time()) || team!==active) return;
+      signal?.throwIfAborted();
+      if (video.seeking || !sameTime(t,time()) || team!==active) throw Error('The frame or lineup changed before the receive could be saved.');
       const saved=lineup.map((m,i)=>{
         const p=m.point;
         const nearby=p && people.filter(person=>Math.hypot(person.x-p.x,person.y-p.y)<.043);
@@ -502,16 +610,21 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
         return {...m,number:team.players[i].number,zone:team.players[i].zone,signature,
           metres:p && current.court?.metres(p)};
       });
+      const receives=data.receives.filter(r=>!sameTime(r.t,t));
+      receives.push({t,team:team.team,rotation:team.rotation,markers:saved});
+      receives.sort((a,b)=>a.t-b.t);
+      save({...data,receives},strict);
       accept();
-      data.receives=data.receives.filter(r=>!sameTime(r.t,t));
-      data.receives.push({t,team:team.team,rotation:team.rotation,markers:saved});
-      data.receives.sort((a,b)=>a.t-b.t);
-      save();
       sync(t,true);
-      const previous=data.receives.findLast(r=>r.t<t && r.team===team.team && r.rotation===team.rotation);
+      const previous=receives.findLast(r=>r.t<t && r.team===team.team && r.rotation===team.rotation);
       status('Saved '+team.team+' R'+team.rotation+' at '+stamp(t)+'. '+receiveRead(saved,previous));
-    } finally {$('log').disabled=false;}
-  };
+      return {action:'log_receive',time:t,team:team.team,rotation:team.rotation,count:saved.filter(m=>m.point).length};
+    } finally {
+      logging=false;
+      $('log').disabled=false;
+    }
+  }
+  $('log').onclick=handle('log_receive');
   function context(t) {
     if (!active) return {previous:[]};
     const {team,rotation,players}=active;
@@ -526,7 +639,7 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     const template=parisShape(active);
     return template ? active.players.map(p=>template[p.zone-1]) : layout;
   }
-  return {load,sync,mark,drawCourt,cancelScan,finishCourt,context,
+  return {load,sync,mark,drawCourt,cancelScan,finishCourt,context,control,startMatch,
     get marking(){return Boolean(corners);},
     get policy(){return current;},
     get state(){return active;},

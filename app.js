@@ -7,6 +7,7 @@ import {selectRegion, movablePanel, outline} from './selection.js';
 import {bookmarkShelf, still} from './bookmarks.js';
 import {trackInterval} from './rally.js';
 import {analyze,eventOnce} from './analysis.js';
+import {attachControls,captureFrames} from './assistant.js';
 import {createFormation,suggestions,fitLineup} from './tracker.js';
 import {detect, prepareDetector} from './detection.js';
 const $=id=>document.getElementById(id), v=$('video'), canvas=$('ink'),ctx=canvas.getContext('2d');
@@ -469,22 +470,28 @@ $('file').onchange = () => {
   if (f) openMatch(URL.createObjectURL(f), f.name, 'rally-v1:'+JSON.stringify([f.name,f.size,f.lastModified]));
   $('file').value = '';
 };
+async function readLibrary(signal) {
+  const response=await fetch('/api/matches',{cache:'no-store',signal});
+  if (!response.ok) throw Error('Could not read the match library.');
+  return response.json();
+}
+function openLibraryMatch(match) {
+  const key='rally-library:'+JSON.stringify([match.name,match.size,match.modified]);
+  openMatch('/api/video?'+new URLSearchParams({name:match.name}),match.name,key);
+}
 async function loadLibrary() {
   const choices = $('choices');
   choices.textContent = 'Loading recordings…';
   $('refresh').disabled = true;
   try {
-    const response = await fetch('/api/matches', {cache:'no-store'});
-    if (!response.ok) throw Error();
-    const matches = await response.json();
+    const matches = await readLibrary();
     choices.textContent = matches.length ? '' : 'Copy a match into the video folder with scp, then refresh here.';
     for (const match of matches) {
       const button = document.createElement('button');
       button.textContent = match.name;
       button.onclick = () => {
         $('matches').close();
-        const key = 'rally-library:'+JSON.stringify([match.name,match.size,match.modified]);
-        openMatch('/api/video?'+new URLSearchParams({name:match.name}), match.name, key);
+        openLibraryMatch(match);
       };
       choices.append(button);
     }
@@ -803,7 +810,7 @@ $('ask').onsubmit = async e => {
     if (request === active) request = null;
   }
 };
-$('prepare').onclick = async () => {
+async function prepareRally() {
   if (preparing) { resetTracker(); status('Tracking cancelled.'); return; }
   scout.cancelScan();
   if (!v.videoWidth || v.seeking) return status('Open a match and pause at the start of the rally.');
@@ -883,7 +890,8 @@ $('prepare').onclick = async () => {
     if (locked) busy = false;
     if (generation === epoch) resetTracker();
   }
-};
+}
+$('prepare').onclick=prepareRally;
 
 $('clearMarks').onclick=()=>{if(preparing)resetTracker();a=b=null;loop=false;bounds();};
 function bounds(){$('clearMarks').hidden=a===null;$('loop').setAttribute('aria-pressed',loop);$('bounds').textContent=(a===null?'—':stamp(a))+' – '+(b===null?'—':stamp(b));$('loop').textContent=loop?'Loop on':'Loop off'}
@@ -891,7 +899,7 @@ $('start').onclick=()=>{if(!v.videoWidth)return;if(preparing)resetTracker();acce
 $('end').onclick=()=>{if(a===null||v.currentTime<=a)return status('Mark an earlier start first.');if(preparing)resetTracker();b=v.currentTime;bounds()};
 $('loop').onclick=()=>{if(a===null||b===null)return status('Mark both rally boundaries first.');loop=!loop;if(loop)seekTo(a);bounds()};
 
-$('play').onclick = async () => {
+async function togglePlayback(signal) {
   if (!v.videoWidth) return;
   if (!v.paused) { v.pause(); return; }
   scout.cancelScan();
@@ -919,8 +927,10 @@ $('play').onclick = async () => {
     if (generation !== epoch) return;
     await samplePlayers(v.currentTime,true);
   }
-  if (generation === epoch) v.play().catch(e=>status(e.message));
-};
+  signal?.throwIfAborted();
+  if (generation === epoch) await v.play();
+}
+$('play').onclick=()=>togglePlayback().catch(e=>status(e.message));
 v.onplay=()=>{$('play').textContent='Pause'};
 v.onpause=()=>{
   $('play').textContent='Play';
@@ -948,3 +958,121 @@ function tick(){
  draw()}requestAnimationFrame(tick)}
 v.onended=()=>{if(loop){v.currentTime=a;v.play().catch(e=>status(e.message))}};
 roster();tick();
+
+// The assistant sees the same decoded film, lineup history and local sketch as
+// the person watching. Do not expose paths, arbitrary UI actions or API calls.
+function studyState() {
+  const time=v.currentTime;
+  if (v.videoWidth && !v.seeking) { scout.sync(time); draw(); }
+  return {
+    name:fileKey ? $('title').textContent : null,time,duration:Number.isFinite(v.duration)?v.duration:null,
+    playing:!v.paused,rate:v.playbackRate,seeking:v.seeking,
+    loop:{start:a,end:b,enabled:loop},
+    feedback:$('status').textContent,
+    tracking:{active:preparing,progress:preparing?$('prepare').textContent:undefined,
+      detector:$('tracking').textContent,proposal:Boolean(proposal)},
+    coordinates:'Ring points are fractions of the video from top left. Slot is a marker row, zone is a service position. Estimated and suggested points are unconfirmed.',
+    formation:fileKey ? (frozen || formationAt(time)).map((marker,i)=>({...marker,slot:i+1})):[],
+    savedFrame:Boolean(frozen),
+    match:fileKey?scout.context(time):null,board:board.context()
+  };
+}
+
+async function operate(name,args,signal) {
+  signal.throwIfAborted();
+  if (name==='rally_status') return studyState();
+  if (name==='list_matches') return {matches:await readLibrary(signal)};
+  if (name==='capture_frames') {
+    if (!v.videoWidth || !Number.isFinite(v.duration)) throw Error('Open a match first.');
+    draw();
+    return captureFrames(v,canvas,args,signal);
+  }
+  if (document.querySelector('dialog[open]') || scout.marking || ringDrag || request || $('read').disabled)
+    throw Error('Finish the active edit or analysis in Rally Lens first.');
+  if (preparing && !(name==='track_rally' && args.cancel)) throw Error('A rally is being tracked. Wait for it or use track_rally with cancel=true.');
+  const {action,...options}=args;
+  if (name==='board_action') {
+    board.control(action,options);
+    return studyState();
+  }
+  if (name==='open_match') {
+    if (!$('ask').hidden) throw Error('Close the coach panel before switching recordings.');
+    const match=(await readLibrary(signal)).find(item=>item.name===args.name);
+    if (!match) throw Error('Choose an exact name returned by list_matches.');
+    signal.throwIfAborted();
+    await eventOnce(v,'loadeddata',()=>openLibraryMatch(match));
+    if ($('title').textContent!==match.name) throw Error('The match changed. Check rally_status.');
+    return studyState();
+  }
+  if (!v.videoWidth || !Number.isFinite(v.duration) || v.seeking || v.readyState<2)
+    throw Error('Open a match and wait for a frame to load.');
+  const original=fileKey;
+  const seek=async time=>{
+    await eventOnce(v,'seeked',()=>seekTo(time));
+    signal.throwIfAborted();
+    if (original!==fileKey || Math.abs(v.currentTime-time)>.05) throw Error('Playback changed. Check rally_status.');
+  };
+  if (name==='playback') {
+    if (args.time>v.duration) throw Error('Choose a time inside the match.');
+    const play=args.playing ?? !v.paused;
+    if (!play || args.time!==undefined) v.pause();
+    if (args.rate!==undefined) {
+      $('rate').value=String(args.rate);
+      v.playbackRate=args.rate;
+    }
+    if (args.time!==undefined) await seek(args.time);
+    if (play && v.paused) {
+      await togglePlayback(signal);
+      if (v.paused) throw Error('Playback was interrupted. Check the player in Rally Lens.');
+    }
+  } else if (name==='set_loop') {
+    if (args.end>v.duration) throw Error('Choose an interval within the recording.');
+    a=args.start ?? null;
+    b=args.end ?? null;
+    loop=args.enabled ?? true;
+    bounds();
+    if (a!==null) { v.pause(); await seek(a); }
+  } else {
+    if (!v.paused) throw Error('Pause at the frame to edit first.');
+    if (frozen || (['match_action','setup_match'].includes(name) && !$('ask').hidden))
+      throw Error('Close the saved frame or coach panel before editing.');
+    if (name==='setup_match') {
+      await scout.startMatch(args);
+      return studyState();
+    }
+    if (name==='match_action') {
+      const event=await scout.control(action,options,signal);
+      return {...studyState(),event};
+    }
+    if (name==='save_note') {
+      draw();
+      const t=v.currentTime,id=crypto.randomUUID();
+      await bookmarks.add({id,match:fileKey,area:{x:0,y:0,width:1,height:1,t},
+        formation:formationAt(t),question:args.title,answer:args.note,image:still(v,canvas)});
+      return {id,title:args.title,time:t};
+    }
+    if (name==='place_ring') {
+      const i=args.slot-1;
+      if (formationAt(v.currentTime)[i].label!==args.label) throw Error('The marker label changed. Check rally_status before editing.');
+      acceptSetup();
+      chosen=swapFirst=null;
+      place(i,{x:args.x,y:args.y});
+      roster();
+    } else if (name==='track_rally') {
+      if (args.cancel) {
+        if (preparing) {resetTracker();status('Tracking cancelled.');}
+      } else {
+        const start=a ?? v.currentTime;
+        if (Math.abs(start-v.currentTime)>.01) throw Error('Seek to the marked start or set new marks first.');
+        if (b!==null && b-start>30) throw Error('Mark a rally of at most 30 seconds.');
+        if (!formationAt(start).some(marker=>marker.point)) throw Error('Place rings or wait for a proposed formation at the start first.');
+        // With seeds at the playhead, preparation starts synchronously. Work
+        // continues in the normal cancellable local tracker, beyond this call.
+        prepareRally().catch(error=>status(error.message));
+        if (!preparing) throw Error($('status').textContent || 'Tracking could not start.');
+      }
+    } else throw Error('Unknown Rally Lens action.');
+  }
+  return studyState();
+}
+attachControls(operate,status);

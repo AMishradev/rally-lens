@@ -176,10 +176,14 @@ export function createBoard(container,{stamp,seek,status}) {
   const pointFor=key=>signed(key,layout.positions[key]);
   const position=key=>screen(pointFor(key));
   const savedPlay=()=>data.plays[picker.selectedIndex];
-  function save() {
-    data.drafts[layoutKey]=structuredClone(layout);
-    try {localStorage.setItem(storageKey,JSON.stringify(data));}
-    catch {status('Browser storage is full. Board changes are only in memory.');}
+  function save(draft=layout,strict=false) {
+    const drafts={...data.drafts,[layoutKey]:structuredClone(draft)};
+    try {localStorage.setItem(storageKey,JSON.stringify({...data,drafts}));}
+    catch {
+      if (strict) throw Error('Could not save the board in this browser. No changes made.');
+      status('Browser storage is full. Board changes are only in memory.');
+    }
+    data.drafts=drafts;
   }
   function load(key) {
     storageKey=key ? key+':board' : 'rally:practice-board';
@@ -496,20 +500,97 @@ export function createBoard(container,{stamp,seek,status}) {
     if (drag?.route && drag.moved) drawRoute(drag.route);
   }
 
-  function change(before) {
+  function change(before,strict=false) {
     if (JSON.stringify(before)!==JSON.stringify(layout)) {
+      try {save(layout,strict);}
+      catch (error) {
+        layout=before;
+        paint();
+        throw error;
+      }
       history.push(before);
       if (history.length>50) history.shift();
-      save();
     }
     paint();
   }
-  function edit(fn) {
+  function edit(fn,strict=false) {
     const before=structuredClone(layout);
     pending=selected=null;
     message('');
     fn();
-    change(before);
+    change(before,strict);
+  }
+
+  // Button clicks and external commands share the same sketch and undo stack.
+  // Validate before exiting Live or changing the user's current selection.
+  function applyEdit(action,args,strict) {
+    if (!['move','route','reset','undo','snapshot'].includes(action)) throw Error('Unknown board action.');
+    const place=action==='move' || action==='route';
+    const fields=place ? ['side','zone','x','y'] : [];
+    if (!args || typeof args!=='object' || Array.isArray(args) || Object.keys(args).some(k=>!fields.includes(k))) {
+      throw Error('Unexpected board arguments.');
+    }
+    if (drag || (strict && pending)) throw Error('Finish the current board gesture first.');
+    const {side,zone,x,y}=args;
+    let key,target;
+    if (place) {
+      if (!sides.includes(side) || !Number.isInteger(zone) || zone<1 || zone>6) {
+        throw Error('Choose the near or far side and a whole-number zone from 1 to 6.');
+      }
+      if (![x,y].every(value=>Number.isFinite(value) && value>=0 && value<=9)) {
+        throw Error('Both x and y must be numbers from 0 to 9 metres.');
+      }
+      key=side+zone;
+      target=bound(key,x,y);
+      if (action==='route' && target.every((v,i)=>v===layout.positions[key][i])) {
+        throw Error('Choose a route endpoint different from the player’s current position.');
+      }
+    }
+    if (action==='undo' && !pending && !history.length) throw Error('There is no board edit to undo.');
+    if (action==='snapshot' && !points.slice(0,6).some(p=>isPoint(p) && !p.estimated)) {
+      throw Error('No usable near-side projections. Mark the court and place rings on this frame first.');
+    }
+    live=false;
+    if (action==='undo') {
+      if (pending) pending=null;
+      else {
+        save(history.at(-1),strict);
+        layout=history.pop();
+        selected=null;
+      }
+      message('');
+      paint();
+      return;
+    }
+    mode='move';
+    if (action==='reset') compare=false;
+    let count=0,suggested=0;
+    edit(()=>{
+      if (action==='reset') layout=startingLayout(serving);
+      else if (action==='move') {
+        layout.positions[key]=target;
+        selected=key;
+      } else if (action==='route') {
+        layout.routes.push({from:key,points:[pointFor(key),signed(key,target)]});
+      } else {
+        points.forEach((p,i)=>{
+          if (!isPoint(p) || p.estimated || i>=6) return;
+          const slot='near'+(teams.near?.players[i]?.zone || i+1);
+          layout.positions[slot]=bound(slot,p.x,p.y);
+          count++;
+          if (p.suggested) suggested++;
+        });
+      }
+    },strict);
+    if (action==='snapshot') {
+      message('Copied '+count+' of 6 near-side positions at '+stamp(time)+'.'+
+        (suggested?' Verify '+suggested+' suggested '+(suggested===1?'identity.':'identities.'):'')+
+        (count<6?' Other markers kept their board positions.':''));
+    }
+  }
+  function editBoard(action,args={}) {
+    applyEdit(action,args,true);
+    return structuredClone(context());
   }
 
   function cursor(event) {
@@ -675,34 +756,9 @@ export function createBoard(container,{stamp,seek,status}) {
         mode=action;
         pending=selected=null;
         break;
-      case 'undo':
-        if (pending) pending=null;
-        else if (history.length) {
-          layout=history.pop();
-          selected=null;
-          save();
-        }
-        break;
-      case 'reset':
-        mode='move';
-        compare=false;
-        return edit(()=>layout=startingLayout(serving));
-      case 'video':
-        live=false;
-        mode='move';
-        edit(()=>{
-          let count=0,suggested=0;
-          points.forEach((p,i)=>{
-            if (!isPoint(p) || p.estimated || i>=6) return;
-            const key='near'+(teams.near?.players[i]?.zone || i+1);
-            layout.positions[key]=bound(key,p.x,p.y);
-            count++;
-            if (p.suggested) suggested++;
-          });
-          message('Copied '+count+' of 6 near-side positions at '+stamp(time)+'.'+
-            (suggested?' Verify '+suggested+' suggested '+(suggested===1?'identity.':'identities.'):'')+
-            (count<6?' Other markers kept their board positions.':''));
-        });
+      case 'undo': case 'reset': case 'video':
+        try {applyEdit(action==='video'?'snapshot':action,{},false);}
+        catch (error) {message(error.message);}
         return;
       case 'save':
         form.hidden=false;
@@ -759,5 +815,5 @@ export function createBoard(container,{stamp,seek,status}) {
     return result;
   }
   load(null);
-  return {load,update,context};
+  return {load,update,context,control:editBoard};
 }

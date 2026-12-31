@@ -10,9 +10,19 @@
 <header>
   <strong><svg viewBox="0 0 32 32" width="29" height="29" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="16" cy="16" r="13"/><path d="M4 11 Q12 8 20 15 L22 27 M16 3 Q23 6 28 13 M20 15 Q11 17 7 25 M17 11 Q13 12 4 19 M13 19 Q13 25 16 29"/></svg>Rally Lens</strong>
   <h1 id="title">Film room</h1>
+  <button id="mcpToggle" aria-pressed="false" title="Let a connected assistant operate this tab">Connect MCP</button>
   <button id="library" class="action"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6V4h7l2 3h9v12H3zM3 10h18"/></svg>Match library</button>
   <label class="local-file">Open file<input id="file" type="file" accept="video/*"></label>
 </header>
+<dialog id="mcpDialog" aria-labelledby="mcpHeading">
+  <form method="dialog">
+    <h2 id="mcpHeading">Let an assistant use this tab?</h2>
+    <p>While connected, MCP clients running under your account on the app server can browse the match library, open matches and see frames from the current video, including a local file you open.</p>
+    <p>They can control playback, change the board and markers, record points and save notes. Edits stay in this browser. Your assistant may send frames to its model provider.</p>
+    <p>Use <b>Disconnect MCP</b> or reload this tab to end access.</p>
+    <div class="controls"><button autofocus>Cancel</button><button class="primary" id="mcpAllow" value="allow">Allow this tab</button></div>
+  </form>
+</dialog>
 <dialog id="matches">
   <div class="dialog-head"><h2>Match library</h2><button id="dismiss" aria-label="Close library">×</button></div>
   <p>Recordings in <code>/workspace/volleyball-videos</code></p>

@@ -4,6 +4,7 @@
   "description": "Local volleyball film study with on-demand frame analysis",
   "scripts": {
     "start": "npm run build && node --env-file-if-exists=.env server.js",
+    "mcp": "node mcp.js",
     "build": "vite build",
     "prebuild": "node prepare-model.js"
   },

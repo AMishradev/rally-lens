@@ -1,4 +1,5 @@
 import { listMatches, streamMatch } from './library.js';
+import { createBridge } from './bridge.js';
 import {models,analysisRequest} from './coach.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -7,11 +8,19 @@ import { resolve, sep, extname } from 'node:path';
 const port = Number(process.env.PORT || 4317);
 const origin = 'http://127.0.0.1:' + port;
 const root = resolve('dist');
+const bridge = createBridge();
 const types = {'.woff2':'font/woff2','.wasm':'application/wasm', '.html':'text/html', '.js':'text/javascript', '.css':'text/css'};
-http.createServer(async (req,res) => {
+const server = http.createServer(async (req,res) => {
+  res.setHeader('X-Frame-Options','DENY');
   const send = (code, body, type='text/plain') => {res.writeHead(code, {'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(body)};
   try {
     if (req.headers.host !== new URL(origin).host) return send(403,'Open '+origin);
+    if (req.url.startsWith('/api/bridge/')) {
+      if (req.method !== 'POST' || req.headers.origin !== origin || req.headers['content-type'] !== 'application/json')
+        return send(403,'Use the MCP control in Rally Lens.');
+      if (!bridgeReady) return send(503,'MCP is unavailable. Check the app server log.');
+      return await bridge.handle(req,res);
+    }
     if (req.url==='/api/coach' && req.method==='GET') {
       return send(200,JSON.stringify(models(process.env)),'application/json');
     }
@@ -46,4 +55,18 @@ http.createServer(async (req,res) => {
     if(!path.startsWith(root+sep))return send(403,'Invalid path');
     return send(200,await readFile(path),types[extname(path)]||'application/octet-stream');
   } catch(e){if(res.headersSent || res.destroyed)return res.destroy();return send(e.code==='ENOENT'?404:500,e.code==='ENOENT'?'File unavailable':'Request failed. Check your connection and retry.')}
-}).listen(port,'127.0.0.1',()=>console.log('Open '+origin));
+});
+let bridgeReady=false;
+server.listen(port,'127.0.0.1',async ()=>{
+  try { await bridge.listen(port); bridgeReady=true; }
+  catch (error) { console.error('MCP control unavailable:',error.message); }
+  console.log('Open '+origin);
+});
+async function stop() {
+  bridgeReady=false;
+  server.close();
+  server.closeAllConnections();
+  await bridge.close();
+}
+process.once('SIGTERM',stop);
+process.once('SIGINT',stop);

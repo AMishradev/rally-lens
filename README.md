@@ -31,6 +31,53 @@ Replace `volleyball.tide` with your SSH host. On the Mac, run the following comm
 
 Start the app in that SSH shell from the checkout on the remote machine. Keep the connection open, visit [the film room](http://127.0.0.1:4317) on the Mac and choose **Match library**. The browser streams byte ranges and does the decoding and tracking. Use **Refresh library** after copying another video. The library lists MP4, M4V, MOV, WebM and OGV files directly inside the folder. Playback depends on browser codec support. Files outside the library and symbolic links are excluded.
 
+## Control the film room with Codex or Claude Code
+
+The included [MCP server](./mcp.js) operates the browser tab you connect. The assistant can see the paused formation, inspect nearby frames, edit a sketch and leave a note on the exact play. Playback and tracking still run in your browser. These tools never invoke **Ask OpenAI** or **Read jerseys**. Your assistant’s own model usage and data settings apply, including when it receives frames.
+
+### When your assistant runs on your Mac
+
+1. Keep the SSH tunnel above open and run `npm start` on the remote machine as usual. Open [Rally Lens](http://127.0.0.1:4317) on your Mac.
+2. In another Mac terminal, replace `volleyball.tide` with your SSH alias. Check that `ssh -T volleyball.tide node --version` works without a password prompt and reports Node 22.10 or newer. Adjust the checkout path below if needed.
+3. Run the command for your assistant once. The assistant starts the server over SSH when needed. Keep standard output from the remote shell free of greetings or debug messages.
+
+For [Codex](https://developers.openai.com/codex/mcp/) use
+
+    codex mcp add rally-lens -- ssh -T volleyball.tide node /workspace/rally-lens/mcp.js
+
+For [Claude Code](https://code.claude.com/docs/en/mcp) use
+
+    claude mcp add --scope user --transport stdio rally-lens -- ssh -T volleyball.tide node /workspace/rally-lens/mcp.js
+
+### When your assistant runs on the app host
+
+Use one of these commands on that machine instead, from the Rally Lens checkout. The assistant must use the same OS account as the app server.
+
+    codex mcp add rally-lens -- node "$PWD/mcp.js"
+    claude mcp add --scope user --transport stdio rally-lens -- node "$PWD/mcp.js"
+
+### Use it during film study
+
+Start a fresh assistant session and check `/mcp`. In the browser choose **Connect MCP → Allow this tab**. Try this request with the Paris recording in the library.
+
+> Open FranceVPolandGoldMedal.mp4, use the Paris preset, and pause at 1:24. Compare frames just before and after serve contact. Show me where #11 releases on the board, explain which evidence is uncertain, then save a note with one thing to watch on replay. Leave the score alone.
+
+Only one tab can be connected. **Disconnect MCP**, closing the tab, or reloading ends access. Existing edits and any tracking already started stay in the browser. Enable access only while you trust clients running under the app server’s OS account. They can list and open library recordings and retrieve individual frames throughout the current video, including any manually opened file. A client cannot select an arbitrary file on your Mac. For a Mac-local film, use **Open file** yourself. The assistant gets requested stills without needing the entire recording.
+
+| Tool | What it does |
+| --- | --- |
+| `rally_status` | Read the playhead, ring labels and estimates, tracking, both lineups, recent changes and board. |
+| `list_matches`, `open_match` | Browse the library and open an exact filename. |
+| `playback`, `set_loop` | Seek in seconds, pause, play, change speed, mark a rally or clear a loop. |
+| `capture_frames` | Get up to four JPEGs at offsets within six seconds of a chosen time without moving playback. Optional crops use fractions from the top left. An annotated still shows the paused overlay. |
+| `setup_match` | Start a blank recording with one or both teams, service, optional court corners, setter and automatic libero exchanges. Supply the six regulars in Z1–Z6 order. |
+| `match_action` | Install the Paris preset, log a receive, record a point or substitution, or undo a point. Check the winner before logging. |
+| `place_ring`, `track_rally` | Correct a marker at a pause, start tracking a marked interval up to 30 seconds, or cancel it. Read progress using `rally_status`. |
+| `board_action` | Move a player, draw a route, copy calibrated near-side rings, reset or undo. Inputs use metres from camera left and depth from the net into that half. |
+| `save_note` | Bookmark an observation, current still and formation in the connected browser. |
+
+The server uses MCP over standard input and output. You can also launch it with `npm run --silent mcp` from the project directory. It waits for MCP messages. The app and MCP process communicate through a private Unix socket on Linux or macOS. They need the same user, temporary directory and port (default 4317). If you change `PORT` in the app’s `.env`, also pass it explicitly to the MCP command, for example `ssh -T volleyball.tide env PORT=4321 node /workspace/rally-lens/mcp.js`. No additional network port, SSHFS mount or OpenAI key is needed. If tools appear but say to connect a tab, check the host, running app, port and **Connect MCP** button.
+
 ## A first film session
 
 For the 1:39:54 France–Poland end-line recording, click **France–Poland · 1:24**. This adds the two lineups, service, court calibration, setters, passers and automatic libero exchanges at that timestamp. The original 640 × 360 file also gets six hand-checked opening placements. The preset is optional and specific to this cut. Match footage is not bundled.
@@ -92,6 +139,12 @@ Drawings, ring positions, lineups, notes and the resume time are local to the br
 ## Checks
 
 Run `node --test` for the automated tests. Browser checks need Playwright Core, `CHROMIUM_PATH` pointing to Chromium, and the original end-line MP4. They make no paid requests. Run the following from the checkout with the app running. Set `PORT` if you changed it.
+
+For the MCP check, use an isolated instance with the match in its library and no other tab connected. Set `RALLY_VIDEO_DIR` on the test command too to exercise a manually opened file in a fresh browser profile.
+
+    node checks/mcp.mjs FranceVPolandGoldMedal.mp4
+
+For the other player checks use the path to the file.
 
     node checks/film-room.cjs "/path/to/match.mp4"
     node checks/lineup.cjs "/path/to/match.mp4"
