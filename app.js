@@ -37,9 +37,52 @@ function fit(){if(!v.videoWidth)return;const s=$('stage'),scale=Math.min(s.clien
 new ResizeObserver(fit).observe($('stage'));
 function closeAsk(){request?.abort();request=null;point=null;$('ask').hidden=true;$('submit').disabled=false;draw()}
 $('close').onclick=closeAsk;
-$('file').onchange=()=>{const f=$('file').files[0];if(!f)return;closeAsk();v.pause();if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(f);fileKey='rally-v1:'+JSON.stringify([f.name,f.size,f.lastModified]);
- let saved;try{saved=JSON.parse(localStorage.getItem(fileKey))}catch{}
- rows.forEach((r,i)=>Object.assign(r,saved?.[i]||{label:String(i+1),pass:i>=3,keys:[]}));previous=null;last=-1;chosen=null;a=b=null;loop=false;bounds();roster();v.src=url;$('title').textContent=f.name;status('Place or adjust your near-side players.')};
+function openMatch(source, name, key) {
+  closeAsk();
+  v.pause();
+  if (fileKey) save();
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+  url = source;
+  fileKey = key;
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(fileKey)); } catch {}
+  rows.forEach((r,i)=>Object.assign(r,saved?.[i]||{label:String(i+1),pass:i>=3,keys:[]}));
+  previous=null;last=-1;chosen=null;a=b=null;loop=false;
+  bounds();roster();v.src=url;$('title').textContent=name;status('Place or adjust your near-side players.');
+}
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (f) openMatch(URL.createObjectURL(f), f.name, 'rally-v1:'+JSON.stringify([f.name,f.size,f.lastModified]));
+  $('file').value = '';
+};
+async function loadLibrary() {
+  const choices = $('choices');
+  choices.textContent = 'Loading recordings…';
+  $('refresh').disabled = true;
+  try {
+    const response = await fetch('/api/matches', {cache:'no-store'});
+    if (!response.ok) throw Error();
+    const matches = await response.json();
+    choices.textContent = matches.length ? '' : 'Copy a match into the video folder with scp, then refresh here.';
+    for (const match of matches) {
+      const button = document.createElement('button');
+      button.textContent = match.name;
+      button.onclick = () => {
+        $('matches').close();
+        const key = 'rally-library:'+JSON.stringify([match.name,match.size,match.modified]);
+        openMatch('/api/video?'+new URLSearchParams({name:match.name}), match.name, key);
+      };
+      choices.append(button);
+    }
+  } catch {
+    choices.textContent = 'Could not read the match library. Check the connection and folder permissions, then refresh.';
+  } finally {
+    $('refresh').disabled = false;
+  }
+}
+$('library').onclick = () => { $('matches').showModal(); if (!$('refresh').disabled) loadLibrary(); };
+$('dismiss').onclick = () => $('matches').close();
+$('refresh').onclick = loadLibrary;
 v.onloadedmetadata=()=>{$('empty').hidden=true;$('seek').max=v.duration;fit()};
 v.onerror=()=>status('This video could not be decoded. Try an H.264 MP4 or WebM.');
 function locationOf(e){const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}}

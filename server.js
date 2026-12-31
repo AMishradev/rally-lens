@@ -1,3 +1,4 @@
+import { listMatches, streamMatch } from './library.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
@@ -23,9 +24,16 @@ http.createServer(async (req,res) => {
       if(!upstream.ok)return send(upstream.status,data.error?.message || 'OpenAI request failed');
       return send(200,JSON.stringify(data.output),'application/json');
     }
+    const route = new URL(req.url, origin);
+    if (route.pathname === '/api/matches' && req.method === 'GET') {
+      return send(200, JSON.stringify(await listMatches()), 'application/json');
+    }
+    if (route.pathname === '/api/video' && ['GET', 'HEAD'].includes(req.method)) {
+      return await streamMatch(req, res, route.searchParams.get('name'));
+    }
     if(req.method!=='GET')return send(405,'Unsupported method');
     const path=resolve(root,'.'+new URL(req.url,origin).pathname.replace(/^\/$/,'/index.html'));
     if(!path.startsWith(root+sep))return send(403,'Invalid path');
     return send(200,await readFile(path),types[extname(path)]||'application/octet-stream');
-  } catch(e){return send(e.code==='ENOENT'?404:500,e.code==='ENOENT'?'File unavailable':'Request failed. Check your connection and retry.')}
+  } catch(e){if(res.headersSent || res.destroyed)return res.destroy();return send(e.code==='ENOENT'?404:500,e.code==='ENOENT'?'File unavailable':'Request failed. Check your connection and retry.')}
 }).listen(port,'127.0.0.1',()=>console.log('Open '+origin));
