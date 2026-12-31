@@ -4,38 +4,41 @@ const clamp = value => Math.max(0, Math.min(1,value));
 const distance = (a,b) => Math.hypot(a.x-b.x,(a.y-b.y)*.72);
 
 function predict(track, t) {
-  const dt = Math.min(.32, t-track.time);
+  const dt = Math.min(.23, t-track.time);
   return {x:clamp(track.x+track.vx*dt),y:clamp(track.y+track.vy*dt)};
 }
 
 function matchCost(track, person, t) {
   const dt = t-track.time;
-  const offset = distance(predict(track,t),person);
-  const limit = track.shirt ? Math.min(.16,.047+dt*.39) : .075;
-  if (offset > limit || dt > .95) return Infinity;
+  const predicted = predict(track,t);
+  const offset = Math.min(distance(predicted,person),distance(track,person)+.015);
+  const limit = track.shirt ? Math.min(.15,.047+dt*.39) : .054;
+  if (offset > limit || dt > 1.45) return Infinity;
   // A head/shoulder box during an overlap can put a ring halfway up a body.
   // Let the track coast until a box with credible feet returns.
-  const ratio = person.rect.height / track.height;
-  if (track.height && ratio < .66 && person.y < track.y-.045) return Infinity;
+  const ratio = track.height ? person.rect.height / track.height : 1;
+  if (ratio < .72 && person.y < track.y-.045) return Infinity;
+  if (!track.height && person.rect.height < 30) return Infinity;
   let difference = 0;
   if (track.shirt) {
     for (let i=0; i<person.shirt.length; i++) {
       difference += Math.abs(track.shirt[i]-person.shirt[i])/2;
     }
-    if (difference > .68) return Infinity;
+    if (difference > .75 || (dt > .5 && difference > .5)) return Infinity;
   }
   const sizeChange = track.height ? Math.min(.33,Math.abs(Math.log(ratio))*.45) : 0;
-  const continuity = track.id !== undefined && track.id === person.id ? .16 : 0;
-  return offset/limit + sizeChange + difference*.72 + (1-person.confidence)*.13 - continuity;
+  const continuity = track.id !== undefined && track.id === person.id ? .14 : 0;
+  const farCourt = Math.min(.5,Math.max(0,(track.floor-person.y)*6));
+  return farCourt + offset/limit + sizeChange + difference*.65 + (1-person.confidence)*.13 - continuity;
 }
 
 // At most six named players. Each bit marks a player already assigned, so two
 // markers can never claim the same person, even when they cross.
-function assign(tracks, people, time) {
+function assign(tracks, people, time, cost = matchCost) {
   const states = Array(1 << tracks.length);
   states[0] = {gain:0, matches:[]};
   for (const person of people) {
-    const costs = tracks.map(track => track ? matchCost(track,person,time) : Infinity);
+    const costs = tracks.map(track => track ? cost(track,person,time) : Infinity);
     for (let mask=states.length-1; mask>=0; mask--) {
       const state = states[mask];
       if (!state) continue;
@@ -59,7 +62,10 @@ export function createFormation(points, start) {
     trackActivationThreshold:.36, highConfidenceDetectionThreshold:.36,
     minimumIouThreshold:.1, lostTrackBuffer:24
   });
-  const tracks = points.map(p => p && {...p,time:start,vx:0,vy:0});
+  // Use the shallowest of the marked players to penalize far-court detections.
+  const anchors = points.filter(Boolean);
+  const floor = anchors.length >= 4 ? Math.min(...anchors.map(p=>p.y)) - .045 : 0;
+  const tracks = points.map(p => p && {...p,time:start,vx:0,vy:0,floor});
   let frame = -1;
   return (people,time) => {
     frame = Math.max(frame+1,Math.round((time-start)*12));
@@ -79,9 +85,44 @@ export function createFormation(points, start) {
         track.vy = (1-blend)*track.vy + blend*(y-track.y)/dt;
       }
       if (!track.shirt) track.shirt = shirt;
+      else if (person.confidence > .6) {
+        track.shirt = track.shirt.map((value,i)=>.9*value + .1*shirt[i]);
+      }
       track.height = track.height ? .8*track.height + .2*person.rect.height : person.rect.height;
       Object.assign(track,{x,y,time,id});
       return {x,y};
     });
   };
+}
+
+// Unlabelled suggestions for an end-line wide shot. Never give a detection a
+// jersey or connect it to the passing line without the user's placement.
+export function suggestions(people, points) {
+  const occupied = points.filter(Boolean);
+  const candidates = people.filter(p => p.confidence >= .45 && p.y >= .71 &&
+    p.x > .045 && p.x < .955 && p.rect.height >= 30);
+  candidates.sort((a,b) => b.y-a.y || b.confidence-a.confidence);
+  const hints = [];
+  for (const person of candidates) {
+    if (occupied.length + hints.length >= 6) break;
+    if ([...occupied,...hints].some(p=>distance(p,person)<.045)) continue;
+    hints.push(person);
+  }
+  return hints;
+}
+
+// Reuse the spatial arrangement, not motion history, across rallies. Minimize
+// total displacement with a stronger depth weight to keep the two rows apart.
+export function fitLineup(layout, people) {
+  const candidates = suggestions(people,[]);
+  if (candidates.length < 3) return null;
+  const matches = assign(layout,candidates,0,(slot,person)=>
+    Math.min(.95,Math.hypot(slot.x-person.x,1.45*(slot.y-person.y))));
+  return layout.map((slot,i)=>{
+    const person = matches[i];
+    if (person) return {x:person.x,y:person.y,suggested:true};
+    // Keep the old slot as an explicit estimate, never as a new detection.
+    if (candidates.some(p=>distance(slot,p)<.045)) return null;
+    return {x:slot.x,y:slot.y,estimated:true,suggested:true};
+  });
 }

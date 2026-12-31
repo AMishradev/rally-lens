@@ -3,7 +3,7 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {z} from 'zod';
 
-function eventOnce(el, name, action) {
+export function eventOnce(el, name, action) {
   return new Promise((resolve,reject)=>{
     const clean=()=>{clearTimeout(timer);el.removeEventListener(name,ok);el.removeEventListener('error',fail)};
     const ok=()=>{clean();resolve()}; const fail=()=>{clean();reject(Error('Could not decode the requested frame.'))};
@@ -12,7 +12,9 @@ function eventOnce(el, name, action) {
 }
 function jpeg(video,x,y,w,h,maxWidth){
   const c=document.createElement('canvas');
-  c.width=Math.min(maxWidth,Math.max(1,Math.round(w)));c.height=Math.max(1,Math.round(c.width*h/w));
+  const scale = Math.min(1,maxWidth/Math.max(w,h));
+  c.width = Math.max(1,Math.round(w*scale));
+  c.height = Math.max(1,Math.round(h*scale));
   c.getContext('2d').drawImage(video,x,y,w,h,0,0,c.width,c.height);
   return {type:'image',mimeType:'image/jpeg',data:c.toDataURL('image/jpeg',0.70).split(',')[1]};
 }
@@ -29,8 +31,9 @@ export async function analyze(url,selection,question,formation,signal,progress){
       const t=Math.max(0,Math.min(video.duration-.001,selection.t+offset));
       if(!cache.has(t)){
         if(Math.abs(video.currentTime-t)>.00001)await eventOnce(video,'seeked',()=>{video.currentTime=t});
-        const w=video.videoWidth,h=video.videoHeight,cw=w*.4,ch=h*.4;
-        const x=Math.min(w-cw,Math.max(0,w*selection.x-cw/2)),y=Math.min(h-ch,Math.max(0,h*selection.y-ch/2));
+        const w=video.videoWidth, h=video.videoHeight;
+        const x=selection.x*w, y=selection.y*h;
+        const cw=selection.width*w, ch=selection.height*h;
         cache.set(t,[{type:'text',text:t.toFixed(2)+' seconds: wide view, then selected area.'},jpeg(video,0,0,w,h,960),jpeg(video,x,y,cw,ch,512)]);
       }
       content.push(...cache.get(t));
@@ -41,7 +44,7 @@ export async function analyze(url,selection,question,formation,signal,progress){
     await eventOnce(video,'loadeddata',()=>{video.src=url});
     const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);
     const tools=(await client.listTools()).tools.map(t=>({type:'function',name:t.name,description:t.description,parameters:t.inputSchema,strict:false}));
-    const input=[{role:'user',content:JSON.stringify({question,pausedSeconds:selection.t,selectedPoint:[selection.x,selection.y],nearSideMarkers:formation,coordinates:'normalized from top left; user-placed labels'})}];
+    const input=[{role:'user',content:JSON.stringify({question,pausedSeconds:selection.t,selectedArea:{x:selection.x,y:selection.y,width:selection.width,height:selection.height},nearSideMarkers:formation,coordinates:'normalized rectangle from top left. Markers use user labels. Suggested positions are matched by location only. Treat suggested identities and estimated positions as uncertain.'})}];
     for(let turn=0;turn<3;turn++){
       progress(turn?'Reviewing frame evidence…':'Requesting nearby frames…');
       const res=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input,tools,finish:turn===2}),signal});
