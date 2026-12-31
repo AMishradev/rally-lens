@@ -1,0 +1,367 @@
+import {calibrate, endLine, colours, isBack} from './court.js';
+import {numberOf, timeline, stateAt, expectedLayout, trackingPolicy, validReadings} from './match.js';
+import {suggestions,fitLineup} from './tracker.js';
+import {readJerseys} from './analysis.js';
+
+const $=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{
+  const node=document.createElement(tag);
+  if (text!==undefined) node.textContent=text;
+  if (cls) node.className=cls;
+  return node;
+};
+function button(text,action) {
+  const b=el('button',text);
+  b.onclick=action;
+  return b;
+}
+const player=(text,pass)=>({label:text.trim(),number:numberOf(text),pass});
+const sameTime=(a,b)=>Math.abs(a-b)<.002;
+const instructions=['Left sideline at the net, on the floor','Right sideline at the net, on the floor','Right baseline corner','Left baseline corner'];
+function miniature(receive) {
+  const canvas=el('canvas');
+  canvas.width=500;
+  canvas.height=250;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#102327';
+  ctx.fillRect(0,0,500,250);
+  ctx.strokeStyle='#58757b';
+  ctx.strokeRect(22,20,456,210);
+  ctx.strokeRect(22,20,456,70);
+  ctx.fillStyle='#94d8cb';
+  ctx.fillRect(22,18,456,4);
+  ctx.textAlign='center';
+  ctx.font='bold 17px system-ui';
+  for (const m of receive.markers) {
+    if (!m.point) continue;
+    const x=22+456*(m.metres ? m.metres.x/9 : m.point.x);
+    const y=20+210*(m.metres ? m.metres.y/9 : (m.point.y-.68)/.32);
+    ctx.fillStyle=m.passer?'#80ebd8':'#d8d0ff';
+    ctx.beginPath();
+    ctx.arc(Math.min(479,Math.max(21,x)),Math.min(228,Math.max(22,y)),20,0,Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle='#102327';
+    ctx.fillText(m.number || m.label.slice(0,3),Math.min(479,Math.max(21,x)),Math.min(228,Math.max(22,y))+6);
+  }
+  return canvas;
+}
+
+export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view,detectFrame,markers,accept,show,stopEditing}) {
+  let key, data, history=[], active, current={}, corners=null, reading=null;
+  const time=()=>video.currentTime;
+  function save() {
+    try { localStorage.setItem(key,JSON.stringify(data)); }
+    catch { status('Browser storage full. Changes to match tracking are only in memory.'); }
+  }
+  function load(id) {
+    key=id+':scouting';
+    data=null;
+    try { data=JSON.parse(localStorage.getItem(key)); } catch {}
+    data ??= {events:[],receives:[],corners:null};
+    history=timeline(data.events);
+    active=undefined;
+    corners=null;
+    cancelScan();
+    $('grid').checked=false;
+    sync(0,true);
+  }
+  function sync(t,force=false) {
+    const state=stateAt(history,t);
+    if (!force && active===state) return;
+    active=state;
+    switchPaths(state);
+    const examples={};
+    for (const r of data.receives) {
+      if (r.t>t+.002) break;
+      for (const m of r.markers) if (m.signature) examples[JSON.stringify([r.team,m.label,m.number])]=m.signature;
+    }
+    current=trackingPolicy(active,data.corners,examples);
+    $('liveTeam').hidden=!active;
+    $('teamName').textContent=active ? active.team+' · R'+active.rotation : 'Match tracking';
+    $('editTeam').textContent=active?'Lineup':'Set up';
+    $('placementHelp').hidden=Boolean(active);
+    $('courtInfo').textContent=data.corners?'Near court calibrated · 9 × 9 m':'Mark the near court for this camera angle.';
+    if (active) $('courtInfo').textContent+=' · '+(colours[active.shirt] || 'Any shirt')+
+      (active.players.some(p=>p.libero)?' / '+(colours[active.contrast] || 'Any libero'):'');
+    $('grid').disabled=!data.corners;
+    $('zones').replaceChildren();
+    if (active) {
+      for (const zone of [4,3,2,5,6,1]) {
+        const p=active.players.find(p=>p.zone===zone);
+        const tile=el('span');
+        tile.title=p.label;
+        tile.append(el('small','Z'+zone),p.libero?'L ':'',p.label);
+        $('zones').append(tile);
+      }
+    }
+    renderHistory();
+    reset();
+    view();
+  }
+  function update(events) {
+    history=timeline(events);
+    data.events=history.map(item=>item.event);
+    save();
+    sync(time(),true);
+  }
+  function record(event) {
+    video.pause();
+    stopEditing();
+    update([...data.events,{...event,t:time(),id:crypto.randomUUID()}]);
+  }
+  function eventTitle({event,state}) {
+    const p=state.players[event.slot];
+    const label={start:'Lineup',sideout:'Side-out',sub:'Sub in',libero:'Libero in',return:'Return',pass:'Passer edit'}[event.type];
+    return [state.team,'R'+state.rotation,label,p?.label].filter(Boolean).join(' · ');
+  }
+  function renderHistory() {
+    $('notebook').hidden=!history.length && !data.receives.length;
+    $('changes').replaceChildren();
+    for (const item of history.slice().reverse()) {
+      const row=el('div',undefined,'controls');
+      row.append(button(stamp(item.event.t),()=>go(item.event.t)),eventTitle(item),button('Undo',()=>{
+        try {
+          if (!confirm('Remove this lineup change and recompute the following rotations?')) return;
+          update(data.events.filter(e=>e!==item.event));
+        } catch (error) {status(error.message);}
+      }));
+      $('changes').append(row);
+    }
+    $('receives').replaceChildren();
+    const items=data.receives.filter(r=>!$('same').checked || !active ||
+      (r.team===active.team && r.rotation===active.rotation));
+    $('recap').textContent=items.length ?
+      'Net at top · Mint rings are passers. Click a time to review the original frame.' :
+      'Pause before contact, check the labels and choose Log receive to compare formations.';
+    for (const r of items.slice().reverse()) {
+      const card=el('article'), bar=el('div',undefined,'controls');
+      bar.append(button(stamp(r.t),()=>go(r.t)),r.team+' · R'+r.rotation,
+        button('Remove',()=>{
+          if (!confirm('Remove this serve receive from history?')) return;
+          data.receives=data.receives.filter(item=>item!==r);
+          save();
+          sync(time(),true);
+        }));
+      card.append(bar,miniature(r),el('p','Passers · '+r.markers.filter(m=>m.passer).map(m=>m.label).join(', ')));
+      $('receives').append(card);
+    }
+  }
+  function go(t) {
+    video.pause();
+    stopEditing();
+    seek(t);
+    $('stage').scrollIntoView({block:'nearest'});
+  }
+  $('same').onchange=renderHistory;
+  for (const id of ['shirt','contrast']) {
+    $(id).add(new Option('Any colour','-1'));
+    colours.forEach((colour,i)=>$(id).add(new Option(colour,i)));
+  }
+  for (let i=1;i<=6;i++) $('rotation').add(new Option('R'+i,i));
+  for (const b of document.querySelectorAll('[data-close]')) b.onclick=()=>b.closest('dialog').close();
+  function pause() {
+    if (!video.videoWidth) {status('Open a recording first.');return false;}
+    video.pause();
+    return true;
+  }
+  $('editTeam').onclick=()=>{
+    if (!pause()) return;
+    $('team').value=active?.team || '';
+    $('rotation').value=active?.rotation || 1;
+    $('shirt').value=active?.shirt ?? -1;
+    $('contrast').value=active?.contrast ?? -1;
+    $('effective').textContent='Starts at '+stamp(time())+'. Enter jerseys as 17 or #17 plus a name.';
+    $('usePreset').checked=false;
+    $('regular').value=active?.players.find(p=>p.libero)?.replaced?.label || '';
+    $('returnField').hidden=!active?.players.some(p=>p.libero);
+    $('teamError').textContent='';
+    $('starters').replaceChildren();
+    rows.forEach((row,i)=>{
+      const p=active?.players[i] || row;
+      const line=el('div',undefined,'starter'), zone=el('select'), label=el('input'), pass=el('input'), libero=el('input');
+      for (let z=1;z<=6;z++) zone.add(new Option('Z'+z,z));
+      zone.value=p.zone || i+1;
+      label.value=p.label;
+      label.maxLength=24;
+      label.required=true;
+      pass.type='checkbox'; pass.checked=p.pass;
+      libero.type='radio'; libero.name='libero'; libero.checked=Boolean(p.libero);
+      libero.onclick=()=>{$('returnField').hidden=false;};
+      [zone,label,pass,libero].forEach((node,j)=>node.ariaLabel=['Zone','Jersey or name','Passer','Libero'][j]+' for row '+(i+1));
+      line.append(zone,label,pass,libero);
+      $('starters').append(line);
+    });
+    $('teamDialog').showModal();
+  };
+  $('noLibero').onclick=()=>{
+    for (const radio of $('starters').querySelectorAll('[type=radio]')) radio.checked=false;
+    $('returnField').hidden=true;
+  };
+  $('teamForm').onsubmit=e=>{
+    e.preventDefault();
+    try {
+      const players=Array.from($('starters').children,line=>{
+        const [zone,label,pass,libero]=line.children;
+        return {...player(label.value,pass.checked),zone:Number(zone.value),libero:libero.checked,
+          replaced:libero.checked && $('regular').value.trim() ? player($('regular').value,false) : null};
+      });
+      if (new Set(players.map(p=>p.zone)).size!==6) throw Error('Assign each zone exactly once.');
+      if (!$('team').value.trim()) throw Error('Enter a team name.');
+      const event={type:'start',team:$('team').value.trim(),rotation:Number($('rotation').value),
+        shirt:Number($('shirt').value),contrast:Number($('contrast').value),players};
+      timeline([...data.events,{...event,t:time()}]);
+      if ($('usePreset').checked) { data.corners=endLine; $('grid').checked=true; }
+      record(event);
+      $('teamDialog').close();
+      status('Lineup saved. Check the proposed rings, then log the receive.');
+    } catch(error) {$('teamError').textContent=error.message;}
+  };
+  $('rotate').onclick=()=>{
+    try {
+      if (history.some(({event})=>sameTime(event.t,time()) && event.type==='sideout')) throw Error('Side-out already recorded here.');
+      record({type:'sideout'});
+      status('Advanced to R'+active.rotation+' at '+stamp(time())+'.');
+    } catch(error) {status(error.message);}
+  };
+  $('sub').onclick=()=>{
+    if (!pause()) return;
+    $('outgoing').replaceChildren(...active.players.map((p,i)=>new Option('Z'+p.zone+' · '+p.label,i)));
+    $('incoming').value='';
+    $('subError').textContent='';
+    $('outgoing').onchange();
+    $('subDialog').showModal();
+  };
+  $('outgoing').onchange=()=>{
+    const old=active.players[$('outgoing').value];
+    $('changeType').value=old.libero?'return':'sub';
+    $('newPass').checked=old.pass;
+    $('changeType').onchange();
+  };
+  $('changeType').onchange=()=>{
+    $('incomingFields').hidden=$('changeType').value==='return';
+    if ($('changeType').value==='libero') $('newPass').checked=true;
+  };
+  $('subForm').onsubmit=e=>{
+    e.preventDefault();
+    try {
+      const type=$('changeType').value,slot=Number($('outgoing').value);
+      if (type==='libero' && !isBack(active.players[slot].zone)) throw Error('Choose a back-row player.');
+      record({type,slot,player:player($('incoming').value,$('newPass').checked)});
+      $('subDialog').close();
+      status('Lineup change recorded at '+stamp(time())+'.');
+    } catch(error) {$('subError').textContent=error.message;}
+  };
+  function finishCourt() {
+    corners=null;
+    $('courtStep').hidden=true;
+    $('calibrate').textContent='Mark court';
+  }
+  $('calibrate').onclick=()=>{
+    if (corners) return finishCourt();
+    if (!pause()) return;
+    stopEditing();
+    corners=[];
+    $('courtStep').hidden=false;
+    $('calibrate').textContent='Cancel';
+    $('courtStep').textContent='1 / 4 · '+instructions[0];
+  };
+  function mark(p) {
+    corners.push(p);
+    if (corners.length<4) {
+      $('courtStep').textContent=(corners.length+1)+' / 4 · '+instructions[corners.length];
+      return;
+    }
+    try { calibrate(corners); }
+    catch(error) { corners=[]; $('courtStep').textContent=error.message+' '+instructions[0]; return; }
+    data.corners=corners;
+    $('grid').checked=true;
+    finishCourt();
+    save();
+    sync(time(),true);
+  }
+  function drawCourt(ctx,w,h) {
+    if (!corners && (!$('grid').checked || !current.court)) return;
+    ctx.save();
+    ctx.strokeStyle='#ffd67d';ctx.lineWidth=2;ctx.fillStyle=ctx.strokeStyle;
+    const points=corners || data.corners;
+    ctx.beginPath();
+    for (const p of points) {ctx.lineTo(w*p.x,h*p.y);ctx.fillRect(w*p.x-3,h*p.y-3,6,6);}
+    if (!corners) {
+      ctx.closePath();
+      const left=current.court.image(0,3),right=current.court.image(9,3);
+      ctx.moveTo(left.x*w,left.y*h);ctx.lineTo(right.x*w,right.y*h);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  function cancelScan() {
+    reading?.abort();
+    reading=null;
+    $('read').disabled=false;
+    $('readResult').textContent='';
+  }
+  $('read').onclick=async()=>{
+    if (!pause() || reading) return;
+    const token=reading=new AbortController();
+    $('read').disabled=true;
+    const message=text=>{ if (token===reading) $('readResult').textContent=text; };
+    try {
+      message('Finding near-side players…');
+      const people=suggestions(await detectFrame(),[],current);
+      if (token!==reading) return;
+      if (!people.length) throw Error('No near-side detections. Try another frame.');
+      if (!active.players.some(p=>p.number)) throw Error('Add jersey numbers to the lineup first.');
+      message('Reading jerseys with OpenAI…');
+      const raw=await readJerseys(video,people,token.signal);
+      if (token!==reading) return;
+      const identified=validReadings(raw,people,active.players);
+      const points=fitLineup(expectedLayout(current,data.receives,time()),identified,current);
+      const found=points?.filter(p=>p?.read).map(p=>'#'+p.read) || [];
+      if (found.length) show(points);
+      message(found.length?'Read '+found.join(', ')+'. Verify before accepting. Other labels are estimates.':
+        'No unambiguous roster numbers. Try a clearer frame.');
+    } catch (error) {message(error.message);}
+    finally {if (token===reading) {reading=null;$('read').disabled=false;}}
+  };
+  $('log').onclick=async()=>{
+    if (!pause()) return;
+    if (reading) return status('Wait for the jersey check to finish.');
+    const t=time(), team=active;
+    const lineup=markers();
+    if (!lineup.some(m=>m.point)) return status('Wait for detections or place a ring first.');
+    $('log').disabled=true;
+    try {
+      const people=await detectFrame().catch(()=>[]);
+      if (!sameTime(t,time()) || team!==active) return;
+      const saved=lineup.map((m,i)=>{
+        const p=m.point;
+        const nearby=p && people.filter(person=>Math.hypot(person.x-p.x,person.y-p.y)<.043);
+        const signature=nearby?.length===1 && !p.estimated ? nearby[0].appearance : null;
+        return {...m,number:team.players[i].number,zone:team.players[i].zone,signature,
+          metres:p && current.court?.metres(p)};
+      });
+      accept();
+      data.receives=data.receives.filter(r=>!sameTime(r.t,t));
+      data.receives.push({t,team:team.team,rotation:team.rotation,markers:saved});
+      data.receives.sort((a,b)=>a.t-b.t);
+      save();
+      sync(t,true);
+      status('Saved '+team.team+' R'+team.rotation+' at '+stamp(t)+'.');
+    } finally {$('log').disabled=false;}
+  };
+  function context(t) {
+    if (!active) return null;
+    const {team,rotation,players}=active;
+    const previous=data.receives.filter(r=>r.t<t-.002 && r.team===team && r.rotation===rotation).slice(-3);
+    return {team,rotation,players,previous:previous.map(r=>({...r,markers:r.markers.map(({signature,...m})=>m)}))};
+  }
+  return {load,sync,mark,drawCourt,cancelScan,finishCourt,context,
+    get marking(){return Boolean(corners);},
+    get policy(){return current;},
+    get state(){return active;},
+    get layout(){return active ? expectedLayout(current,data.receives,time()) : null;},
+    changesDuring:(a,b)=>history.some(({event})=>event.t>a+.002 && event.t<=b+.002 && event.type!=='pass'),
+    passer:(slot,pass)=>record({type:'pass',slot,pass}),
+    refresh:()=>sync(time(),true)
+  };
+}

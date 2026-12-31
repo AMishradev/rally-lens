@@ -18,6 +18,39 @@
   <div id="choices" aria-live="polite"></div>
   <button id="refresh">Refresh library</button>
 </dialog>
+<dialog id="teamDialog">
+  <form id="teamForm">
+    <div class="dialog-head"><h2>Set the near-side lineup</h2><button type="button" data-close>×</button></div>
+    <p id="effective"></p>
+    <div class="fields">
+      <label>Team<input id="team" required maxlength="40" placeholder="France"></label>
+      <label>Starting rotation<select id="rotation"></select></label>
+      <label>Team jersey<select id="shirt"></select></label>
+      <label>Libero jersey<select id="contrast"></select></label>
+    </div>
+    <label><input type="checkbox" id="usePreset"> Use the France–Poland end-line court preset</label>
+    <p>Enter the service order at this moment. Zones 4, 3, 2 are at the net. Zones 5, 6, 1 are at the back. Use official positions even if receivers are stacked.</p>
+    <div class="starter"><small>Zone</small><small>Jersey / name</small><small>Pass</small><small>Libero</small></div>
+    <div id="starters"></div>
+    <button type="button" id="noLibero">No libero on court</button>
+    <label id="returnField" hidden>Player replaced by the libero<input id="regular" maxlength="24" placeholder="Jersey or name"></label>
+    <p id="teamError" role="alert"></p>
+    <button class="primary">Save lineup from here</button>
+  </form>
+</dialog>
+<dialog id="subDialog">
+  <form id="subForm">
+    <div class="dialog-head"><h2>Change the lineup</h2><button type="button" data-close>×</button></div>
+    <label>Outgoing player<select id="outgoing"></select></label>
+    <label>Change<select id="changeType"><option value="sub">Substitution</option><option value="libero">Libero enters</option><option value="return">Libero leaves</option></select></label>
+    <div id="incomingFields">
+      <label>Incoming jersey / name<input id="incoming" maxlength="24"></label>
+      <label><input type="checkbox" id="newPass"> Passer</label>
+    </div>
+    <p id="subError" role="alert"></p>
+    <button class="primary">Apply at this frame</button>
+  </form>
+</dialog>
 <main>
   <section class="film">
     <h1 id="title">Match review</h1>
@@ -48,7 +81,14 @@
         <button id="snip" aria-pressed="false">Select area</button>
       </div>
     </div>
+    <p id="courtStep" hidden></p>
     <p id="status" role="status"></p>
+    <section id="notebook" hidden>
+      <div class="dialog-head"><h2>Serve receive history</h2><label><input id="same" type="checkbox" checked> Same rotation</label></div>
+      <p id="recap"></p>
+      <div id="receives"></div>
+      <details><summary>Lineup changes</summary><div id="changes"></div></details>
+    </section>
     <section id="notes" hidden>
       <h2>Match bookmarks</h2>
       <p id="notesInfo" role="status"></p>
@@ -78,8 +118,28 @@
       </div>
     </form>
     <aside>
+      <section id="scout">
+        <div class="dialog-head"><h2 id="teamName">Match tracking</h2><button id="editTeam">Set up</button></div>
+        <p id="courtInfo">Calibrate the near court and add your lineup to follow rotations.</p>
+        <div id="liveTeam" hidden>
+          <div id="zones" aria-label="Current rotation, from the camera"></div>
+          <div class="controls">
+            <button id="rotate">Side-out</button><button id="sub">Sub / libero</button>
+          </div>
+          <div class="controls">
+            <button id="log" class="primary">Log receive</button><button id="read">Read jerseys</button>
+          </div>
+          <small>Read jerseys sends player crops to OpenAI using your credits. Check purple proposals and blue jersey readings before logging.</small>
+          <p id="readResult" role="status"></p>
+        </div>
+        <div id="calibration">
+          <button id="calibrate">Mark court</button>
+          <label><input id="grid" type="checkbox"> Show court</label>
+        </div>
+      </section>
+
       <h2>Near-side formation</h2>
-      <p>Set up once. Pause, choose a row and click between the player’s shoes. White dashes show detections.</p>
+      <p id="placementHelp">Set up once. Pause, choose a row and click between the player’s shoes. White dashes show detections.</p>
       <div id="roster"></div>
       <label class="check"><input type="checkbox" id="reuse" checked> Reuse setup at new pauses</label>
       <div class="controls">

@@ -66,3 +66,32 @@ header i{display:inline-block;width:17px;height:17px;border:3px solid currentCol
 #setup{font-size:14px;margin:8px 0;color:#c9beff}
 #apply,#swap[aria-pressed=true]{background:#c9beff;color:#152629}
 #status:empty,#tracking:empty{display:none}
+#scout{border-bottom:1px solid #385057;padding-bottom:14px;margin-bottom:16px}
+#scout h2,#notebook h2{margin:0}
+#scout p,#notebook p,#courtStep{font-size:14px;margin:8px 0}
+#scout button,#scout label,#notebook label{font-size:14px}
+#scout small{display:block;font-size:12px;line-height:1.45}
+#calibration{display:flex;align-items:center;gap:12px;margin-top:12px}
+#zones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;background:#0d1d21;border-top:2px solid #86ddcf;padding:5px}
+#zones span{font-variant-numeric:tabular-nums;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:5px;font-size:14px;background:#20363b}
+#zones small{font-size:11px;color:#7fcfc2;margin-right:5px}
+button.primary{background:#80ebd8;color:#102522;font-weight:650}
+#teamDialog{width:min(540px,96vw)}
+dialog form label{display:block;color:#d4e0e3;font-size:14px;margin:8px 0}
+dialog label select,dialog label input:not([type=checkbox]){display:block;width:100%;margin-top:5px}
+dialog p{font-size:14px;margin:10px 0}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.starter{display:grid;grid-template-columns:64px minmax(60px,1fr) 42px 50px;align-items:center;gap:6px;margin-bottom:5px}
+.starter input{min-width:0}
+.starter small{text-align:center;font-size:12px}
+[role=alert],#courtStep{color:#ffca57}
+#notebook{border-top:1px solid #385057;padding-top:16px;margin-top:12px}
+#receives{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px;margin:12px 0}
+#receives canvas{position:static;aspect-ratio:2;height:auto;cursor:default}
+#receives article{padding:10px}
+#notebook button{padding:5px 9px;font-size:14px}
+#notebook summary{cursor:pointer}
+#changes .controls{font-size:14px}
+#changes .controls button:last-child{margin-left:auto}
+#scout #readResult{color:#99e9dc}
+@media(max-width:860px){#notebook{order:1}#teamDialog{padding:12px}}

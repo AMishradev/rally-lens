@@ -2,7 +2,7 @@ import {createFormation} from './tracker.js';
 
 // Rebuild just the marked interval. Keep manual corrections and any work
 // outside it. Commit only after the last frame, so cancellation is harmless.
-export async function trackInterval(rows, seeds, start, end, sample) {
+export async function trackInterval(rows, seeds, start, end, sample, policy) {
   const paths = rows.map(row=>row.keys.filter(k=>k.t < start-.002));
   const events = new Map();
   for (let i=0; start+i/10 < end-.002; i++) events.set(start+i/10,[]);
@@ -21,7 +21,7 @@ export async function trackInterval(rows, seeds, start, end, sample) {
   for (const time of [...events.keys()].sort((a,b)=>a-b)) {
     const edits = events.get(time);
     for (const {index,key} of edits) points[index] = key.p;
-    if (!follow || edits.length) follow = createFormation(points,time);
+    if (!follow || edits.length) follow = createFormation(points,time,policy);
     const found = follow(await sample(time),time);
     points = found.map((p,i)=>{
       const edit = edits.find(edit=>edit.index===i);

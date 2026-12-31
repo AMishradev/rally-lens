@@ -1,3 +1,4 @@
+import {createScout} from './scout.js';
 import {selectRegion, movablePanel, outline} from './selection.js';
 import {bookmarkShelf, still} from './bookmarks.js';
 import {trackInterval} from './rally.js';
@@ -7,25 +8,70 @@ import {detect, prepareDetector} from './detection.js';
 const $=id=>document.getElementById(id), v=$('video'), canvas=$('ink'),ctx=canvas.getContext('2d');
 const rows=Array.from({length:6},(_,i)=>({label:String(i+1),pass:i>=3,keys:[]}));
 let layout = null, proposal = null, refitting = false, swapFirst = null, suppressReuse = false;
+let pathKey='';
 let chosen=null,url='',fileKey='',area=null,request=null,result=null,frozen=null,a=null,b=null,loop=false;
 const status=s=>$('status').textContent=s;
-function save(){if(!fileKey)return;try{localStorage.setItem(fileKey,JSON.stringify(rows))}catch{status('Browser storage unavailable.')}}
+function save(){if(!pathKey)return;try{localStorage.setItem(pathKey,JSON.stringify(rows))}catch{status('Browser storage unavailable.')}}
+// A different rotation or substitute must not inherit the previous lineup's
+// recorded paths. Revisiting the same event restores its original markers.
+function switchPaths(state) {
+  const next=state ? fileKey+':paths:'+state.period : fileKey;
+  if (pathKey===next) return;
+  save();
+  pathKey=next;
+  let saved;
+  try { saved=JSON.parse(localStorage.getItem(pathKey)); } catch {}
+  rows.forEach((row,i)=>{
+    Object.assign(row,saved?.[i] || {label:String(i+1),pass:i>=3,keys:[]});
+    if (state) {
+      row.label=state.players[i].label;
+      row.pass=state.players[i].pass;
+    }
+  });
+}
+const scout=createScout({
+  switchPaths,
+  video:v,rows,stamp,seek:seekTo,status,reset:resetTracker,view:roster,
+  markers:()=>formationAt(v.currentTime),accept:acceptSetup,
+  stopEditing:()=>{ chosen=swapFirst=null; closeAsk(); },
+  show:points=>{proposal=points;updateSetup();draw();},
+  detectFrame:async()=>{
+    if (preparing || v.seeking || frozen) throw Error('Wait for tracking to finish or close the saved frame.');
+    const generation=epoch;
+    await warmup();
+    while (busy && generation===epoch) await new Promise(resolve=>setTimeout(resolve,25));
+    if (generation!==epoch || !ready) throw Error('Frame changed or detector unavailable.');
+    if (Math.abs(v.currentTime-detectionTime)<.01) return detections;
+    busy=true;
+    try {
+      const result=await detect(v);
+      if (generation!==epoch) throw Error('Frame changed.');
+      detections=result;
+      detectionTime=v.currentTime;
+      return result;
+    } finally { busy=false; }
+  }
+});
+const setup=()=>scout.layout || layout;
 function updateSetup() {
   $('apply').hidden = !proposal;
-  $('refit').hidden = !layout || Boolean(proposal) || Boolean(frozen);
+  $('refit').hidden = !setup() || Boolean(proposal) || Boolean(frozen);
   $('refit').disabled = refitting;
-  $('swap').disabled = !layout || Boolean(frozen) || refitting;
+  $('swap').disabled = !setup() || Boolean(frozen) || refitting;
   $('swap').textContent = swapFirst === null ? 'Swap two rings' : 'Cancel swap';
   $('swap').setAttribute('aria-pressed',swapFirst !== null);
   const count = proposal?.filter(p=>p && !p.estimated).length;
   $('setup').textContent = swapFirst !== null ?
     (swapFirst === -1 ? 'Click the first ring on the court.' : 'Click the ring to swap with '+rows[swapFirst].label+'.') :
     refitting ? 'Looking for players…' :
+    proposal && scout.state ? count+'/6 proposed · Check labels. Missing or conflicting players stay blank.' :
     proposal ? count+' detected. Purple labels are proposed by position. Amber rings are estimates. Play or Mark in accepts the setup.' :
+    scout.state ? 'Check jersey labels after each rotation. Click a row to correct its ring.' :
     layout ? 'Setup saved for this match. Pause at the next serve receive to reuse it.' :
     'Place all six rings to remember your setup.';
 }
 function rememberSetup() {
+  if (scout.state) return;
   const points = rows.map(row=>position(row,v.currentTime));
   if (!points.every(Boolean)) return;
   layout = points.map(({x,y})=>({x,y}));
@@ -35,19 +81,21 @@ function rememberSetup() {
 function proposeSetup() {
   if (refitting && !v.seeking && Math.abs(v.currentTime-detectionTime)<.01) {
     refitting = false;
-    proposal = fitLineup(layout,detections) ||
-      layout.map(p=>({...p,estimated:true,suggested:true}));
+    proposal = fitLineup(setup(),detections,scout.policy);
+    if (!proposal && !scout.state) proposal=layout.map(p=>({...p,estimated:true,suggested:true}));
+    if (!proposal) status('No matching near-side players. Check the court, colours and frame.');
     updateSetup();
     return;
   }
-  if (!layout || !$('reuse').checked || proposal || suppressReuse || chosen!==null ||
+  if (!setup() || !$('reuse').checked || proposal || suppressReuse || chosen!==null ||
       !v.paused || frozen || v.seeking || Math.abs(v.currentTime-detectionTime)>.01 ||
       rows.some(row=>position(row,v.currentTime))) return;
-  proposal = fitLineup(layout,detections);
+  proposal = fitLineup(setup(),detections,scout.policy);
   updateSetup();
 }
 function acceptSetup() {
   if (!proposal) return;
+  scout.cancelScan();
   const time = v.currentTime;
   rows.forEach((row,i)=>{
     // Inserting a setup while reviewing an earlier rally must not erase later ones.
@@ -69,7 +117,7 @@ $('refit').onclick = async () => {
   if (!refitting) return;
   if (!ready) {
     refitting = false;
-    proposal = layout.map(p=>({...p,estimated:true,suggested:true}));
+    proposal = scout.state ? null : layout.map(p=>({...p,estimated:true,suggested:true}));
     updateSetup();
   } else proposeSetup();
 };
@@ -95,8 +143,8 @@ function swapAt(p) {
   const first = swapFirst;
   swapFirst = null;
   acceptSetup();
-  place(first,points[index]);
-  place(index,points[first]);
+  place(first,{x:points[index].x,y:points[index].y});
+  place(index,{x:points[first].x,y:points[first].y});
   roster();
   status('Rings swapped. Passer assignments stay with their names.');
 }
@@ -104,11 +152,12 @@ function roster(){
   updateSetup();
   $('roster').replaceChildren();
   rows.forEach((r,i)=>{
+    const selected=scout.state?.players[i] || r;
     const row=document.createElement('div');row.className='row';
     const btn=document.createElement('button');btn.textContent=position(r,v.currentTime)?'●':'+';btn.title=btn.ariaLabel='Place player '+(i+1);btn.classList.toggle('active',chosen===i);
     btn.onclick=()=>{if(!v.videoWidth)return status('Open a video first.');v.pause();closeAsk();swapFirst=null;chosen=i;roster();status('Click between this player’s shoes.')};
-    const name=document.createElement('input');name.type='text';name.value=r.label;name.maxLength=24;name.ariaLabel='Player name or jersey '+(i+1);name.oninput=()=>{r.label=name.value;save();draw()};
-    const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=r.pass;check.onchange=()=>{r.pass=check.checked;save();draw()};label.append(check,' Passer');row.append(btn,name,label);$('roster').append(row);
+    const name=document.createElement('input');name.type='text';name.value=selected.label;name.readOnly=Boolean(scout.state);if(name.readOnly)name.title='Use Lineup or Sub / libero to edit';name.maxLength=24;name.ariaLabel='Player name or jersey '+(i+1);name.oninput=()=>{r.label=name.value;save();draw()};
+    const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=selected.pass;check.onchange=()=>{if(scout.state)scout.passer(i,check.checked);else{r.pass=check.checked;save();draw()}};label.append(check,' Passer');row.append(btn,name,label);$('roster').append(row);
   });
 }
 function nextKeyIndex(keys,time) {
@@ -133,6 +182,7 @@ function setAnchor(row,time,p) {
 function position(row,time) {
   const keys = row.keys, left = nextKeyIndex(keys,time);
   const current = keys[left-1], next = keys[left];
+  if (scout.state && current && current.t < scout.state.since-.002) return null;
   // Bridge brief occlusions only when both ends are known. Keep the whole
   // segment visibly estimated, including when a user supplies the end point.
   if (current?.auto && (!current.p || current.p.estimated) && next?.p && !next.p.estimated) {
@@ -152,6 +202,7 @@ function position(row,time) {
   if (next?.p && next.auto && next.t-current.t < .28 && time > current.t) {
     const f = (time-current.t)/(next.t-current.t);
     return {
+      suggested:current.p.suggested,
       x:current.p.x + f*(next.p.x-current.p.x),
       y:current.p.y + f*(next.p.y-current.p.y),
       estimated:current.p.estimated
@@ -176,6 +227,7 @@ const tracking = text => $('tracking').textContent = text;
 function resetTracker(clearDetections = true) {
   refitting = false;
   if (clearDetections) {
+    scout.cancelScan();
     proposal = null;
     swapFirst = null;
     updateSetup();
@@ -225,11 +277,11 @@ async function samplePlayers(time, follow) {
     })) {
       const seeds = rows.map((row,i)=>available[i] ? position(row,time) : null);
       activeRows = seeds.map(Boolean);
-      formation = seeds.some(Boolean) ? createFormation(seeds,time) : null;
+      formation = seeds.some(Boolean) ? createFormation(seeds,time,scout.policy) : null;
     }
     lastSample = time;
   }
-  const reuse = layout && $('reuse').checked && v.paused && !suppressReuse;
+  const reuse = setup() && $('reuse').checked && v.paused && !suppressReuse;
   if (!refitting && (!follow || !formation) && ((!$('hints').checked && !reuse) ||
       rows.every(row=>position(row,time)))) return;
   const generation = epoch;
@@ -266,6 +318,7 @@ async function samplePlayers(time, follow) {
 }
 
 function place(index,p) {
+  scout.cancelScan();
   const row = rows[index];
   setAnchor(row,v.currentTime,p);
   resetTracker(false);
@@ -276,6 +329,7 @@ function place(index,p) {
 
 function draw(){
   const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);const markers = frozen || formationAt(v.currentTime);
+  scout.drawCourt(ctx,w,h);
   const pts = markers.map(marker=>marker.point);
   ctx.save();
   ctx.shadowColor = '#061822';
@@ -284,7 +338,7 @@ function draw(){
   if (!frozen && $('hints').checked && Math.abs(v.currentTime-detectionTime) < .4) {
     ctx.strokeStyle = '#f6ffff';
     ctx.setLineDash([5,3]);
-    for (const p of suggestions(detections,pts)) {
+    for (const p of suggestions(detections,pts,scout.policy)) {
       ctx.beginPath();
       ctx.ellipse(p.x*w,p.y*h,Math.max(12,w*.022),Math.max(4,h*.011),0,0,Math.PI*2);
       ctx.stroke();
@@ -307,7 +361,7 @@ function draw(){
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  pts.forEach((p,i)=>{if(!p)return;ctx.strokeStyle=swapFirst===i?'#ff6d91':p.estimated?'#ffbc4a':proposal?'#bdabff':'#5affea';ctx.beginPath();ctx.ellipse(p.x*w,p.y*h,Math.max(12,w*.022),Math.max(4,h*.011),0,0,Math.PI*2);ctx.stroke();
+  pts.forEach((p,i)=>{if(!p)return;ctx.strokeStyle=swapFirst===i?'#ff6d91':p.estimated?'#ffbc4a':p.read?'#99e8ff':proposal || p.suggested?'#bdabff':'#5affea';ctx.beginPath();ctx.ellipse(p.x*w,p.y*h,Math.max(12,w*.022),Math.max(4,h*.011),0,0,Math.PI*2);ctx.stroke();
     ctx.font='bold 13px system-ui';ctx.textAlign='center';ctx.strokeStyle='#112020';ctx.lineWidth=3;ctx.strokeText(markers[i].label,p.x*w,p.y*h-9);ctx.fillStyle='white';ctx.fillText(markers[i].label,p.x*w,p.y*h-9);ctx.strokeStyle='#5affea';ctx.lineWidth=2});
   ctx.restore();
   if (area && v.paused) outline(ctx,area,true);
@@ -324,11 +378,8 @@ function openMatch(source, name, key) {
   fileKey = key;
   bookmarks.load(key);
   $('time').setCustomValidity('');
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem(fileKey)); } catch {}
-  rows.forEach((row,i) => {
-    Object.assign(row,saved?.[i] || {label:String(i+1),pass:i>=3,keys:[]});
-  });
+  pathKey='';
+  switchPaths(null);
   layout = null;
   try { layout = JSON.parse(localStorage.getItem(fileKey+':setup')); } catch {}
   if (!layout) {
@@ -338,8 +389,10 @@ function openMatch(source, name, key) {
     }
   }
   suppressReuse = false;
+  scout.finishCourt();
+  scout.load(key);
   resetTracker();chosen=null;a=b=null;loop=false;
-  if ($('hints').checked || (layout && $('reuse').checked) || ($('follow').checked && rows.some(r=>r.keys.length))) warmup();
+  if ($('hints').checked || (setup() && $('reuse').checked) || ($('follow').checked && rows.some(r=>r.keys.length))) warmup();
   bounds();roster();v.src=url;$('title').textContent=name;status('Place or adjust your near-side players.');
 }
 $('file').onchange = () => {
@@ -379,6 +432,7 @@ v.onloadedmetadata=()=>{$('empty').hidden=true;$('seek').max=v.duration;$('durat
 v.onerror=()=>status('This video could not be decoded. Try an H.264 MP4 or WebM.');
 function locationOf(e){const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}}
 canvas.onclick = e => {
+  if (scout.marking) return scout.mark(locationOf(e));
   if (swapFirst !== null) return swapAt(locationOf(e));
   if (chosen === null) return;
   acceptSetup();
@@ -465,7 +519,10 @@ $('forward').onclick = () => seekTo(v.currentTime+15);
 $('seek').oninput = () => seekTo(Number($('seek').value));
 
 function formationAt(time) {
-  return rows.map((row,i) => ({label:row.label,point:proposal ? proposal[i] : position(row,time),passer:row.pass}));
+  return rows.map((row,i) => {
+    const player=scout.state?.players[i] || row;
+    return {label:player.label,point:proposal ? proposal[i] : position(row,time),passer:player.pass,zone:player.zone};
+  });
 }
 
 function closeAsk() {
@@ -503,7 +560,7 @@ $('snip').onclick = () => {
 };
 $('close').onclick = closeAsk;
 selectRegion(canvas,{
-  enabled: () => v.videoWidth && chosen === null && swapFirst === null,
+  enabled: () => v.videoWidth && !scout.marking && chosen === null && swapFirst === null,
   get: () => area,
   preview: rect => { area = rect; draw(); },
   commit: showSelection,
@@ -570,7 +627,7 @@ $('ask').onsubmit = async e => {
   $('submit').disabled = true;
   try {
     write('Preparing frames…');
-    const answer = await analyze(url,selection,question,formation,active.signal,write);
+    const answer = await analyze(url,selection,question,formation,active.signal,write,scout.context(selection.t));
     if (request === active) {
       showResult({...draft,answer});
       if ($('question').value.trim() === question) $('question').value = '';
@@ -583,9 +640,11 @@ $('ask').onsubmit = async e => {
 };
 $('prepare').onclick = async () => {
   if (preparing) { resetTracker(); status('Tracking cancelled.'); return; }
+  scout.cancelScan();
   if (a === null || b === null) return status('Mark the start and end of a rally first.');
   if (Math.abs(a-v.currentTime)<.01) acceptSetup();
   const start = a, end = b;
+  if (scout.changesDuring(Math.min(start,v.currentTime),Math.max(end,v.currentTime))) return status('Track one lineup at a time. Seek to the marked start and check the interval.');
   const seeds = rows.map(row=>position(row,start));
   if (!seeds.some(Boolean)) {
     v.pause();
@@ -624,7 +683,7 @@ $('prepare').onclick = async () => {
       const people = await detect(decoder);
       check();
       return people;
-    });
+    },scout.policy);
     check();
     rows.forEach((row,i)=>row.keys = paths[i]);
     seekTo(start);
@@ -648,6 +707,8 @@ $('loop').onclick=()=>{if(a===null||b===null)return status('Mark both rally boun
 $('play').onclick = async () => {
   if (!v.videoWidth) return;
   if (!v.paused) { v.pause(); return; }
+  scout.cancelScan();
+  scout.finishCourt();
   if (preparing) resetTracker();
   acceptSetup();
   suppressReuse = false;
@@ -664,12 +725,14 @@ $('play').onclick = async () => {
   if (generation === epoch) v.play().catch(e=>status(e.message));
 };
 v.onplay=()=>{$('play').textContent='Pause'};v.onpause=()=>{$('play').textContent='Play';if(fileKey)save();proposeSetup()};
-v.onseeking=()=>{suppressReuse=false;resetTracker()};v.onseeked=()=>{roster();draw()};
+v.onseeking=()=>{scout.finishCourt();suppressReuse=false;resetTracker()};
+v.onseeked=()=>{scout.sync(v.currentTime,true);roster();draw()};
 $('rate').onchange=()=>v.playbackRate=Number($('rate').value);$('lines').onchange=draw;
 function tick(){
  if(v.videoWidth){const t=v.currentTime;
+ if (!v.seeking) scout.sync(t);
  if(loop&&!v.paused&&t>=b){v.currentTime=a}
- else if (!v.seeking && (refitting || $('hints').checked || (v.paused && layout && $('reuse').checked) || (!v.paused && $('follow').checked))) {
+ else if (!v.seeking && (refitting || $('hints').checked || (v.paused && setup() && $('reuse').checked) || (!v.paused && $('follow').checked))) {
    samplePlayers(t,!v.paused && $('follow').checked);
  }
  $('seek').value=t;

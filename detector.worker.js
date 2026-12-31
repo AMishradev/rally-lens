@@ -39,10 +39,10 @@ function decode(output, width, height) {
 }
 
 // Coarse color histogram from the shirt, excluding most of the court and legs.
-function shirt(box, pixels, width, height) {
+function shirt(box, pixels, width, height, top=.18, bottom=.47) {
   const bins = Array(9).fill(0);
   let count = 0;
-  for (let y = Math.max(0,Math.floor(box.y + box.h * .18)); y < Math.min(height,box.y + box.h * .47); y++) {
+  for (let y = Math.max(0,Math.floor(box.y + box.h * top)); y < Math.min(height,box.y + box.h * bottom); y++) {
     for (let x = Math.max(0,Math.floor(box.x + box.w * .3)); x < Math.min(width,box.x + box.w * .7); x++) {
       const i = 4 * (y * width + x);
       const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
@@ -57,6 +57,12 @@ function shirt(box, pixels, width, height) {
     }
   }
   return bins.map(n => n / Math.max(count,1));
+}
+
+// A colour signature across shirt, shorts and lower legs. Kept on device.
+function appearance(box,pixels,width,height) {
+  return [[.16,.4],[.45,.64],[.72,.94]].flatMap(([top,bottom])=>
+    shirt(box,pixels,width,height,top,bottom));
 }
 
 let model;
@@ -83,10 +89,12 @@ self.onmessage = async ({data}) => {
     const boxes = decode(output[model.outputNames[0]].data,width,height);
     self.postMessage({people:boxes.map(box => ({
       confidence:box.confidence,
+      frameHeight:box.h/height,
       rect:{x:box.x,y:box.y,width:box.w,height:box.h},
       x:(box.x + box.w/2)/width,
       y:Math.min(1,(box.y + box.h)/height),
-      shirt:shirt(box,pixels,width,height)
+      shirt:shirt(box,pixels,width,height),
+      appearance:appearance(box,pixels,width,height)
     }))});
   } catch (error) {
     self.postMessage({error:error.message});
