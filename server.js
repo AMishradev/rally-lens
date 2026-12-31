@@ -8,7 +8,7 @@ const origin = 'http://127.0.0.1:' + port;
 const root = resolve('dist');
 const model = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
 const instructions = 'Coach an indoor volleyball learner. Inspect frames with the provided tool before answering. Images alternate between full court and the selected crop. Reference the supplied video times. Separate visible movements from possible tactics. Do not infer formal rotation, identity, substitution or intent without evidence. Explain concisely what to watch on replay.';
-const types = {'.html':'text/html', '.js':'text/javascript', '.css':'text/css'};
+const types = {'.wasm':'application/wasm', '.html':'text/html', '.js':'text/javascript', '.css':'text/css'};
 http.createServer(async (req,res) => {
   const send = (code, body, type='text/plain') => {res.writeHead(code, {'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(body)};
   try {

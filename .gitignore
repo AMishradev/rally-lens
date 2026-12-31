@@ -3,3 +3,5 @@ dist/
 .env
 *.mp4
 *.webm
+
+public/yolox_tiny.onnx*
