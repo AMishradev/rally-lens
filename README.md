@@ -1,77 +1,101 @@
 # Rally Lens
 
-A local volleyball film room. Stream a sandbox match or open a browser-playable local recording, place six near-side player rings, connect the passers and loop a rally. Select an area on the court, ask a question about nearby frames and bookmark the answer alongside a still and your notes.
+A local indoor volleyball film room. Watch an end-line recording, keep both teams’ rotations in sync, sketch alternatives on a two-sided court, and ask a coach about specific frames. The player, board, rotation log and tracking work without an API key.
 
-## Run on your computer
+## Start or update
 
-Install Node.js 22.10 or newer and download or clone this repository. Open a terminal in its folder and run:
+Use Node.js 22.10 or newer. For a fresh install, run these commands.
 
+    git clone https://github.com/AMishradev/rally-lens.git
+    cd rally-lens
     npm ci
     npm start
 
-The first build downloads the verified [YOLOX-Tiny ONNX model](https://github.com/Megvii-BaseDetection/YOLOX/blob/main/demo/ONNXRuntime/README.md) from GitHub (about 20 MB). Later builds reuse the local copy. If the download fails, you can still use manual markers. Restart with internet access to retry.
+For an existing checkout, stop the server with Ctrl+C and run these commands in the project directory.
 
-Open http://127.0.0.1:4317 in a desktop browser. To enable questions, create a plain text file named `.env` beside package.json and restart the app:
+    git pull --ff-only
+    npm ci
+    npm start
 
-    OPENAI_API_KEY=your-key-here
-    OPENAI_MODEL=gpt-4.1-mini
+The first build downloads the verified [YOLOX-Tiny ONNX model](https://github.com/Megvii-BaseDetection/YOLOX/blob/main/demo/ONNXRuntime/README.md) from GitHub, about 20 MB. Later builds reuse it. If that download fails, you can still place rings by hand. Restart with internet access to retry.
 
-Use a vision-capable Responses API model with function calling. The local Node service reads the key. Playback, looping and markers work without one.
+Open [the film room](http://127.0.0.1:4317) in a desktop browser. Use **Open file** for a video on this computer. For remote storage, follow the next section.
 
-## Study sandbox recordings from your Mac
+### Watch from your Mac with the videos on a remote machine
 
-Use your sandbox SSH hostname in place of `volleyball.tide`. From the Mac:
+Replace `volleyball.tide` with your SSH host. On the Mac, run the following commands.
 
     ssh volleyball.tide 'mkdir -p /workspace/volleyball-videos'
-    scp "France vs Poland.mp4" volleyball.tide:/workspace/volleyball-videos/
+    scp "FranceVPolandGoldMedal.mp4" volleyball.tide:/workspace/volleyball-videos/
     ssh -L 127.0.0.1:4317:127.0.0.1:4317 volleyball.tide
 
-In that SSH shell, start the app from its checkout with `npm start`. On your Mac open http://127.0.0.1:4317 and click **Match library**. Select a recording to stream it. Use **Refresh library** after a transfer finishes. Keep the SSH session open while watching. The library lists MP4, M4V, MOV, WebM and OGV files directly inside the folder. Playback depends on browser codec support. Files outside the library and symbolic links are excluded.
+Start the app in that SSH shell from the checkout on the remote machine. Keep the connection open, visit [the film room](http://127.0.0.1:4317) on the Mac and choose **Match library**. The browser streams byte ranges and does the decoding and tracking. Use **Refresh library** after copying another video. The library lists MP4, M4V, MOV, WebM and OGV files directly inside the folder. Playback depends on browser codec support. Files outside the library and symbolic links are excluded.
 
-## Follow a team through rotations
+## A first film session
 
-1. Pause on a wide end-line view. Choose **Set up**, enter the near team and select its jersey colour and the libero’s colour. For France at 1:24 in the 640×360 France–Poland recording, choose Blue and Red. Select the end-line court preset for that camera. For a different view use **Mark court**, then click the two floor points under the net (left, right), followed by the right and left baseline corners. Check **Show court** and recalibrate if the camera moves. Calibration is shared across the recording.
-2. Enter each starter's service-order zone, jersey and optional name, e.g. `#17 Player`. The net row is 4, 3, 2 from left to right. The back row is 5, 6, 1. Use the actual rotation order even when players stand in a stack. Select the current libero and who they replaced so the regular player can return automatically. The starting rotation is a label you choose. It advances R1 through R6 and wraps to R1.
-3. **Save lineup from here** starts a timestamped lineup. On a paused wide shot, purple rings propose identities using the current zones, the last logged shape in that rotation, uniform colours and saved appearance samples. Amber means a short motion estimate. When there is no plausible match the slot stays empty. A lost player can be recovered using movement, a distinctive libero shirt or a stored appearance match. Check the jersey before trusting a proposed identity.
-4. For an optional, billable check, pause on readable backs and choose **Read jerseys**. This sends up to six upper-body crops to OpenAI. Only unique readings matching the active roster and compatible uniform can anchor a blue proposal. Blur, tiny numbers and overlap can cause mistakes. The app does not read numbers continuously. Correct individual labels with **Swap two rings** or place a missing ring using its row button.
-5. At each point when the near team gains the serve, click **Side-out** once. This advances the service order clockwise (2 to 1, 1 to 6, and so on). The app does not infer the score or rally winner. Use **Sub / libero** for personnel changes. The incoming player inherits the outgoing zone. Mark **Passer** changes at the frame where they occur. For a new set or change of ends use **Lineup** to start a new lineup at that time.
-6. Press **Log receive** once you have checked the labels and passers. Under the video, compare court diagrams, filter to the same rotation, jump to any entry or undo a lineup event. Rewinding restores the recorded roster at that timestamp. Logged diagrams are snapshots, so log again at the same time after making a correction.
-7. Select a region and ask, for example, “How has the left passer’s depth changed from the last three receives in this rotation?” The question includes the recorded lineup and up to three earlier logged formations from that team and rotation. The model can request their wide frames. Without logs it has only the nearby frames and current setup.
+For the 1:39:54 France–Poland end-line recording, click **France–Poland · 1:24**. This adds the two lineups, service, court calibration, setters, passers and automatic libero exchanges at that timestamp. The original 640 × 360 file also gets six hand-checked opening placements. The preset is optional and specific to this cut. Match footage is not bundled.
 
-A calibrated court projects foot positions onto a 9 × 9 m square and rejects detections beyond the net. The boundary can hide a jumping blocker until landing. The uniform check is a colour heuristic. It can confuse similarly dressed people, particularly under occlusion. Appearance samples use colour distributions from shirt, shorts and lower legs and stay in this browser. They are not face recognition. This tool does not provide official lineup validation or referee decisions.
+1. At 1:24, Poland has already gained the serve once. Huber #99 serves. France’s #17, #2 and #9 receive. Pause and use **From video** to compare their stack with the rotation tiles. Click #11 on the board to check which players constrain the setter’s starting position.
+2. Click **Track rally** with no marks to prepare the next eight seconds. This runs locally and can take longer than playback. Loop the result at 0.25×. Watch when #11 leaves the passing line and which hitters are available.
+3. Once France wins the rally, click **+ France** at the end of the point. Le Goff #14 returns for Grebennikov #2. Chinenyeze #1 stays on to serve. When France loses service, click **+ Poland**. #2 now covers #1. You can verify both exchanges in **Point & lineup history**.
+4. On the next French receive, log the formation and try **Read the receive**. The prompt is editable. The API runs only after **Ask OpenAI**.
 
-## Review a rally
+The [Paris final match sheet](https://www.federvolley.it/sites/default/files/news/allegati/Tabellino%20finale%20FRA%20POL.pdf#page=1) gives the starting zones. The preset accounts for the change of service visible before the selected frame. R1 through R6 count from the chosen starting label. They are independent of the setter’s current zone.
 
-1. Choose a recording from **Match library** or **Open local file**. Type a time like `44:36` or `1:03:20` beside **Play** and press Enter. The 15-second buttons preserve the paused or playing state. Seeking outside an active loop turns it off.
-2. Pause just before the serve in a wide end-line shot. Dashed white rings suggest possible near-side players. They can include officials or miss players. **Show detected players** turns the suggestions on or off.
-3. Enter jersey numbers or names in the six rows. Click **+** and then the floor between that player’s shoes, even if there’s no dashed ring. Check **Passer** for the receivers. When all are visible, the connecting line runs left to right across the court.
-4. For a quick look, start at 0.25× with **Follow movement during playback** checked. For more consistent tracking, click **Mark in** on the frame where you placed the rings, jump to the end of the rally and click **Mark out**, then **Track rally**. This processes ten frames per second of video locally and can take longer than the rally. You can cancel without losing your previous paths. When it finishes, use **Loop**, play or scrub the interval.
-5. Cyan rings show placements and tracked players. Amber rings indicate estimates. The line breaks at a lost passer. Pause and select the corresponding row again to correct a ring. A correction updates that player’s path until their next manual placement or accepted setup. **Clear rings from here** clears all six players’ positions from the current time onward, keeping names and earlier positions. Use it before starting over with a rally tracked by an older version.
+## Set up another match
 
-## Reuse the rings at the next serve
+- Pause at a wide baseline view and click **Set up**. Choose the serving side, jerseys and setter, enter the players’ rotation zones and mark the passers. For each team facing its own net the front row runs 4, 3, 2 from left to right and the back row runs 5, 6, 1. Use the rotation order even when players stack. **Add lineup** sets up the other team.
+- **Mark court** uses four floor points in order. Click the left and right sidelines under the net, then the right and left baseline corners. **Show court** checks the perspective. Calibration applies to the recording. Recalibrate if the camera moves.
+- If a libero is already on court, select them and enter the regular they replaced. **Automatic libero exchanges** pairs that slot with the opposite middle. If the libero is off court, tick the same option, enter their jersey and select the middle blockers’ zones. For lineups saved before this feature, open **Lineup** and enable the option once.
+- Click **+** for the winner at the end of a rally. The app rotates only a team that gains service. The default international pattern puts the regular back in before the libero’s slot reaches the front row, keeps a serving middle on court, and brings the libero in after service loss. This is a coaching convention for a single libero covering two middles. For another system turn off automation and use **Sub / libero**.
+- **Undo** beside the point buttons removes the latest point at or before this frame. The history below the player also lets you remove an earlier event and recompute the timeline. **Advance near R** forces a clockwise near-side rotation when you have skipped points. **Change ends** exchanges the two sides. Check both lineups and the starting server for the next set. The app does not infer the score, service changes or substitutions from the film.
 
-For a quick review without a saved lineup, the first time you place all six rings, Rally Lens remembers the arrangement for this recording. Leave **Reuse setup at new pauses** on and pause on a new wide shot with no active markers. With at least three detections, the app matches your six slots to nearby feet. Purple rings are suggestions based on position. Amber rings are estimates where a player wasn't detected. A slot may be left blank if its old position overlaps a detection.
+## Explore the court
 
-**Play**, **Mark in** or **Use setup** accepts a proposal. To update a stale overlay, pause and choose **Refit rings**. If there are too few detections this recalls your previous layout in amber. **Swap two rings** lets you click two players on the court to exchange their labels while keeping passer assignments with their names. To adjust just one ring, click its row button and then the correct spot. Check labels and passers after rotations, substitutions and end changes. In this quick mode, suggestions use position alone. Set up a lineup for jersey checks and team filtering.
+The upper team faces the camera. Its rotation is reversed on screen. Mint marks the near side and amber the far side. The board also works with numbered zones before you load a film.
 
-## Ask and compare
+- Drag a player or focus the circle and use the arrow keys. Select one to see their same-row neighbours and corresponding front/back player. The shaded area is a learning aid based on marker centres. Verify feet at service contact on film. The older [2021–24 rules](https://www.fivb.com/wp-content/uploads/2024/03/FIVB-Volleyball_Rules_2021_2024_pe.pdf#page=27) apply to the Paris preset. Other matches default to [2025–28](https://www.fivb.com/wp-content/uploads/2025/01/FIVB-Volleyball_Rules2025_2028-EN-v05.pdf#page=27). Select a non-server on the serving side to switch rule sets.
+- **From video** copies the available near-side rings from a calibrated frame into your sketch. **Live** follows the near-side tracks as you play or scrub. Far-side positions are your diagram. **Move** returns to editing.
+- Choose **Arrows** to sketch a route, pass or target. Tap an arrow to remove it. Expand the board for a larger court. **Save play** stores the drawing and time. **Compare** shows a saved layout as a reference. **Recall** applies that drawing to the current players by zone. Editing a sketch leaves the actual lineup and video markers intact.
+- **Log receive** saves a time-stamped snapshot of the near-side markers. Log just before contact, after checking the labels. With calibrated passer positions the app estimates the widest horizontal spacing, then compares it with the prior logged receive for that team and rotation. Spacing alone cannot establish who owns a seam.
 
-Drag across the court to pause and draw a box. Double-click or use **Select area** for a starting rectangle. Drag inside it to move, use the handles to resize, or drag outside to replace it. **Ask OpenAI** sends your question and marker information. The model can request two batches of up to three frames within four seconds on either side of the chosen time. Each includes a wide view and the crop you outlined, at the same coordinates for each frame.
+## Track and correct a rally
 
-Drag the **Frame analysis** header to move the panel. **Dock** returns it to the sidebar. The answer’s time button returns to the original selection even after you seek. **Bookmark** saves the question, answer, timestamp, selected area, formation and annotated still. Below the player, expand questions side by side, type notes that save automatically, or click a time to revisit that frame without another API call.
+Seek by entering `44:36` or `1:03:20` beside Play. The 15-second buttons preserve play or pause. With focus away from controls, Space toggles playback and the arrow keys step 1/30 second, or one second with Shift.
 
-Bookmarks and placements are stored in this browser for this match. Use the same browser profile, address, port and file source to find them again. Clearing site data removes them. Replacing or renaming the recording can give it a new match identity.
+At a pause the detector proposes rings using court position, kit colours, earlier logged shapes and appearance samples. Purple indicates a proposal, mint a placement or tracked position, amber an estimate and blue a model-read jersey. Dashed white hints are unassigned detections. Check the labels. **Play**, **Mark in**, **Log receive** or **Use setup** accepts a proposal. For a quick review, playing at 0.25× gives the browser more time to follow movement.
 
-## Implementation and data
+For repeatable review, **Track rally** samples ten times per second using a separate video decoder. With no marks it starts at the pause and runs up to eight seconds, stopping before the next near lineup change. Use **Mark in** and **Mark out** for a custom interval. You can cancel and retain the old paths. Use **Clear marks** to start another clip. **Loop** replays the selected interval.
 
-Tracking runs on your computer in a browser worker using ONNX Runtime Web. YOLOX-Tiny detects people. A [ByteTrack implementation](https://www.npmjs.com/package/supervision-js-trackers), shirt colors and predicted foot positions help match each placement to a different person. Stored samples are reused on replay. The browser stores marker history locally for the same file. Camera cuts, prolonged overlap, diving and similar jerseys can still cause lost or swapped identities. Check the rings after those events.
+Correct a ring by dragging it on paused video, or choose **+** in Player rings and click between the shoes. **Swap two rings** corrects crossed identities. **Refit rings** searches again. Under **Tracking options** you can change hints and passer lines or clear future rings. For manual setups without a saved lineup, place all six once to reuse that layout at later pauses.
 
-The browser reads a local file or streams byte ranges from the sandbox library. It extracts frames with a second video decoder so analysis preserves the playhead. The official MCP SDK connects a local frame tool to the assistant through an in-memory transport. The Node server relays explicitly submitted questions, marker positions, requested frames and tool results to the OpenAI Responses API using your account. A question can use up to three billable model requests. The key stays on the server. Stop the service with Ctrl+C.
+The detector runs in a browser worker with ONNX Runtime Web, YOLOX-Tiny and [ByteTrack](https://www.npmjs.com/package/supervision-js-trackers). It combines motion, kit and height with court projection. Short occlusions can be interpolated on replay. A single detection cannot own two rings. Cuts, dives, similar kits, long overlaps and uncalibrated footage can still lead to missing or swapped identities. The tracker does not continuously read jersey numbers. A calibrated end-line view with checked starting markers gives the best results.
 
-Side-outs, substitutions, libero changes and passer assignments are entered by the reviewer. The app computes the resulting rotation and uses it for matching. Seeking into an untracked segment requires checking marker placement. No match footage is included.
+## Ask the coach
+
+Create a plain text `.env` beside package.json on the machine running the server and restart. Keep the key private.
+
+    OPENAI_API_KEY=your-key-here
+
+**Deep** defaults to `gpt-6.3-astra` with high reasoning. **Quick** uses `gpt-6.1-terra` with medium reasoning. **Read jerseys** uses Terra with low reasoning and strict structured output. Model access depends on your API project. Deep can use substantially more time and credits. See the [OpenAI model catalog](https://developers.openai.com/api/docs/models) and [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning).
+
+To override defaults, set `OPENAI_COACH_MODEL`, `OPENAI_QUICK_MODEL` or `OPENAI_JERSEY_MODEL` in `.env`. Use a Responses API model with image input and function calling for the coach. Custom legacy `OPENAI_MODEL` values are retained for Deep unless overridden, except for the old starter value `gpt-4.1-mini`, which is upgraded automatically. Set `OPENAI_COACH_MODEL=gpt-4.1-mini` to explicitly select that older model.
+
+Drag on the video, double-click or choose **Ask coach**. Shift-drag starts a selection over a ring. Move or resize the selection, or use a film cue below the video to draft a question. A submission includes wide views and selected crops from 0.8 seconds before, at the pause and 1.2 seconds after, clamped to the recording. It also includes the current sketch, lineups, recent changes, available tracked motion and up to three earlier logged formations from that rotation. Clear the follow-up checkbox to omit the prior question and answer.
+
+Through the local MCP tools the model can request up to two more batches of evidence. Each batch is up to four timestamps within six seconds of the pause, or the earlier receives’ wide views. A question uses one to three billable Responses API requests with storage disabled. **Read jerseys** separately sends upper-body crops of up to six detected players on request. The key remains on the server. No automatic API calls are made during tracking or playback.
+
+Click a timestamp in an answer to replay its evidence. Drag the **Frame analysis** header to move the panel. **Dock** returns it to the sidebar. **Bookmark** saves the question, answer, annotated still and formation. Add notes below the player. Opening an existing bookmark makes no API call.
+
+Drawings, ring positions, lineups, notes and the resume time are local to the browser profile, origin and recording. Clearing site data removes them. Replacing or renaming a recording can change its identity.
 
 ## Checks
 
-Run `node --test` for the tracker and rally history tests. The optional browser check uses the 1:39:54, 640×360 France–Poland end-line recording. With Rally Lens running, Playwright Core available and `CHROMIUM_PATH` set to a Chromium executable, run `node checks/serve-receive.cjs "/path/to/match.mp4"`. It places six markers once, reloads, then checks the displayed rings and links at eight more stops. It measures proximity to manually marked feet within 25 source pixels. Jersey identity is outside that check. No media is bundled or sent to OpenAI.
+Run `node --test` for the automated tests. Browser checks need Playwright Core, `CHROMIUM_PATH` pointing to Chromium, and the original end-line MP4. They make no paid requests. Run the following from the checkout with the app running. Set `PORT` if you changed it.
 
-The same setup works with `node checks/lineup.cjs "/path/to/match.mp4"`. This check follows the distinctive red #2 at five pauses without an API call, then simulates the OpenAI replies to test image cropping and the previous-receive tool. Its test lineup is synthetic. It does not measure recognition accuracy on identical uniforms or live OpenAI jersey reading.
+    node checks/film-room.cjs "/path/to/match.mp4"
+    node checks/lineup.cjs "/path/to/match.mp4"
+    node checks/serve-receive.cjs "/path/to/match.mp4"
+    node checks/rally-tracking.cjs "/path/to/match.mp4"
+
+The last check starts its own local test server. It uses six manually marked starting positions per segment. Across nine segments (64 seconds) from this one recording, prepared replay placed 119 of 128 checked rings within 25 source pixels of the corresponding feet, including estimates. Three were farther away and six were missing. These segments were used for development. This measures placement on known clips, not automatic identification or performance on unseen matches.

@@ -1,5 +1,7 @@
 import {calibrate, endLine, colours, isBack} from './court.js';
-import {numberOf, timeline, stateAt, expectedLayout, trackingPolicy, validReadings} from './match.js';
+import {rotationRead,receiveRead} from './reads.js';
+import {parisReceive,parisShape} from './paris.js';
+import {describePoint, numberOf, timeline, stateAt, expectedLayout, trackingPolicy, validReadings} from './match.js';
 import {suggestions,fitLineup} from './tracker.js';
 import {readJerseys} from './analysis.js';
 
@@ -59,6 +61,8 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     try { data=JSON.parse(localStorage.getItem(key)); } catch {}
     data ??= {events:[],receives:[],corners:null};
     history=timeline(data.events);
+    $('preset').hidden=!id.includes(',488922127,') && !/(france.*poland|poland.*france|fra.*pol[._ -])/i.test(id);
+    $('preset').textContent=data.events.some(e=>e.paris) ? 'Go to 1:24' : 'France–Poland · 1:24';
     active=undefined;
     corners=null;
     cancelScan();
@@ -76,23 +80,50 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       for (const m of r.markers) if (m.signature) examples[JSON.stringify([r.team,m.label,m.number])]=m.signature;
     }
     current=trackingPolicy(active,data.corners,examples);
-    $('liveTeam').hidden=!active;
+    $('liveTeam').hidden=$('read').hidden=$('points').hidden=!active;
+    $('setupBar').hidden=Boolean(active);
+    $('watch').hidden=!active;
+    $('watch').textContent=rotationRead(active);
     $('teamName').textContent=active ? active.team+' · R'+active.rotation : 'Match tracking';
-    $('editTeam').textContent=active?'Lineup':'Set up';
+    $('editTeam').textContent=active?'Edit near team':'Set up';
     $('placementHelp').hidden=Boolean(active);
     $('courtInfo').textContent=data.corners?'Near court calibrated · 9 × 9 m':'Mark the near court for this camera angle.';
     if (active) $('courtInfo').textContent+=' · '+(colours[active.shirt] || 'Any shirt')+
       (active.players.some(p=>p.libero)?' / '+(colours[active.contrast] || 'Any libero'):'');
     $('grid').disabled=!data.corners;
-    $('zones').replaceChildren();
-    if (active) {
-      for (const zone of [4,3,2,5,6,1]) {
-        const p=active.players.find(p=>p.zone===zone);
+    for (const [side,lineup] of [['near',active],['far',active?.far]]) {
+      const tiles=$(side==='near'?'zones':'farZones');
+      tiles.replaceChildren();
+      if (!lineup) continue;
+      for (const zone of side==='near'?[4,3,2,5,6,1]:[1,6,5,2,3,4]) {
+        const p=lineup.players.find(p=>p.zone===zone);
         const tile=el('span');
-        tile.title=p.label;
+        tile.title=p.label+(p.libero?' · in for '+p.replaced.label:'')+(p.pass?' · passer':'');
         tile.append(el('small','Z'+zone),p.libero?'L ':'',p.label);
-        $('zones').append(tile);
+        tiles.append(tile);
       }
+      const setter=lineup.players.find(p=>p.role==='S');
+      const libero=lineup.players.find(p=>p.libero);
+      const label=setter ? 'Setter '+(setter.number?'#'+setter.number:setter.label)+' · '+(isBack(setter.zone)?'back':'front')+' row' : '';
+      const exchange=libero ? 'L '+libero.label+' for '+libero.replaced.label :
+        lineup.autoLibero ? 'L '+lineup.autoLibero.player.label+' off' : '';
+      $(side+'Hint').textContent=[label,exchange].filter(Boolean).join('  /  ');
+    }
+    if (active) {
+      const far=active.far;
+      $('farName').textContent=far ? far.team+' · R'+far.rotation : 'Far side';
+      $('editFar').textContent=far?'Lineup':'Add lineup';
+      $('ends').disabled=!far;
+      if (!far) $('farHint').textContent='Add the other team to track both rotations.';
+      $('serveLabel').classList.toggle('near',active.serving==='near');
+      $('wonNear').textContent='+ '+active.team;
+      $('wonFar').textContent='+ '+(far?.team || 'Far side');
+      $('wonNear').title='Point to '+active.team;
+      $('wonFar').title='Point to '+(far?.team || 'the far team');
+      const serving=active.serving==='near'?active:far;
+      const server=serving?.players.find(p=>p.zone===1);
+      $('serveLabel').textContent=(serving ? serving.team+' · '+server.label : 'Far side')+' serving';
+      $('undoPoint').disabled=!lastPoint();
     }
     renderHistory();
     reset();
@@ -109,11 +140,62 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     stopEditing();
     update([...data.events,{...event,t:time(),id:crypto.randomUUID()}]);
   }
-  function eventTitle({event,state}) {
-    const p=state.players[event.slot];
-    const label={start:'Lineup',sideout:'Side-out',sub:'Sub in',libero:'Libero in',return:'Return',pass:'Passer edit'}[event.type];
-    return [state.team,'R'+state.rotation,label,p?.label].filter(Boolean).join(' · ');
+  function eventTitle(item) {
+    const {event,state}=item;
+    if(event.type==='point') return describePoint(history[history.indexOf(item)-1]?.state,state);
+    if(event.type==='ends') return 'Changed ends · '+state.team+' now near';
+    const team=event.side==='far'?state.far:state;
+    const p=team.players[event.slot];
+    const label={start:'Lineup',team:'Lineup',kit:'Jersey colours',sideout:'Side-out',sub:'Sub in',libero:'Libero in',return:'Return',pass:'Passer edit'}[event.type];
+    return [team.team,'R'+team.rotation,label,p?.label].filter(Boolean).join(' · ');
   }
+  function lastPoint() {
+    return history.findLast(({event})=>event.t<=time()+.002 && event.type==='point');
+  }
+  function award(winner) {
+    try {
+      if (!active || !pause()) return;
+      if(history.some(({event})=>sameTime(event.t,time()) && ['point','sideout'].includes(event.type))) {
+        throw Error('Point already logged here. Undo it or advance to the next rally.');
+      }
+      const previous=active;
+      record({type:'point',winner});
+      status(describePoint(previous,active));
+    } catch(error) {status(error.message);}
+  }
+  $('wonNear').onclick=()=>award('near');
+  $('wonFar').onclick=()=>award('far');
+  $('undoPoint').onclick=()=>{
+    const point=lastPoint();
+    if (!point) return;
+    try {
+      video.pause();
+      update(data.events.filter(e=>e!==point.event));
+      status('Removed the point at '+stamp(point.event.t)+'.');
+    } catch(error) {status(error.message);}
+  };
+  $('ends').onclick=()=>{
+    try {
+      record({type:'ends'});
+      status(active.team+' is now near. Check the lineups and starting server for the new set.');
+    } catch(error) {status(error.message);}
+  };
+  $('preset').onclick=()=>{
+    if (!pause()) return;
+    if (video.duration<=84) return status('This preset needs the full end-line recording.');
+    if (data.events.some(e=>e.paris)) return go(84);
+    if (data.events.length && !confirm('Add both teams at 1:24 and use the end-line court for this recording? Your other timestamped edits will stay in place.')) return;
+    try {
+      const event={...parisReceive(),id:crypto.randomUUID(),t:84,paris:true};
+      const events=[...data.events,event];
+      timeline(events);
+      data.corners=endLine;
+      update(events);
+      $('preset').textContent='Go to 1:24';
+      go(84);
+      status('Poland #99 serves. Watch #11 release from Z6, then tap + France when they win the point.');
+    } catch(error) {status(error.message);}
+  };
   function renderHistory() {
     $('notebook').hidden=!history.length && !data.receives.length;
     $('changes').replaceChildren();
@@ -123,6 +205,7 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
         try {
           if (!confirm('Remove this lineup change and recompute the following rotations?')) return;
           update(data.events.filter(e=>e!==item.event));
+          if(item.event.paris) $('preset').textContent='France–Poland · 1:24';
         } catch (error) {status(error.message);}
       }));
       $('changes').append(row);
@@ -135,6 +218,7 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       'Pause before contact, check the labels and choose Log receive to compare formations.';
     for (const r of items.slice().reverse()) {
       const card=el('article'), bar=el('div',undefined,'controls');
+      const before=data.receives.findLast(p=>p.t<r.t && p.rotation===r.rotation && p.team===r.team);
       bar.append(button(stamp(r.t),()=>go(r.t)),r.team+' · R'+r.rotation,
         button('Remove',()=>{
           if (!confirm('Remove this serve receive from history?')) return;
@@ -143,6 +227,8 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
           sync(time(),true);
         }));
       card.append(bar,miniature(r),el('p','Passers · '+r.markers.filter(m=>m.passer).map(m=>m.label).join(', ')));
+      const cue=receiveRead(r.markers,before);
+      if (cue) card.append(el('p',cue,'comparison'));
       $('receives').append(card);
     }
   }
@@ -164,20 +250,47 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     video.pause();
     return true;
   }
-  $('editTeam').onclick=()=>{
+  let editing='near';
+  function lineupFields() {
+    const lines=Array.from($('starters').children);
+    const libero=lines.find(line=>line.children[3].checked);
+    const automatic=$('autoLibero').checked;
+    $('returnField').hidden=!libero;
+    $('liberoFields').hidden=!automatic;
+    $('benchField').hidden=$('middleField').hidden=Boolean(libero);
+    $('regular').required=automatic && Boolean(libero);
+    $('bench').required=automatic && !libero;
+    const zone=Number(libero?.children[0].value || $('middles').value);
+    $('exchangeNote').textContent='The libero covers the middles in Z'+zone+' and Z'+((zone+2)%6+1)+'. The regular returns before moving up front and stays on to serve.';
+    const setter=$('setter').value;
+    $('setter').replaceChildren(new Option('Unspecified',''),...lines.map((line,i)=>
+      new Option('Z'+line.children[0].value+' · '+line.children[1].value,i)));
+    $('setter').value=setter;
+  }
+  for(let i=1;i<=3;i++) $('middles').add(new Option('Z'+i+' and Z'+(i+3),i));
+  $('autoLibero').onchange=$('middles').onchange=lineupFields;
+  function editTeam(side) {
     if (!pause()) return;
-    $('team').value=active?.team || '';
-    $('rotation').value=active?.rotation || 1;
-    $('shirt').value=active?.shirt ?? -1;
-    $('contrast').value=active?.contrast ?? -1;
-    $('effective').textContent='Starts at '+stamp(time())+'. Enter jerseys as 17 or #17 plus a name.';
+    editing=side;
+    const near=side==='near', team=near?active:active?.far;
+    $('lineupTitle').textContent=near?'Near-side lineup':'Far-side lineup';
+    $('team').value=team?.team || '';
+    $('rotation').value=team?.rotation || 1;
+    $('shirt').value=team?.shirt ?? -1;
+    $('contrast').value=team?.contrast ?? -1;
+    $('serving').value=active?.serving || 'far';
+    $('effective').textContent='Starts at '+stamp(time())+'. Use jersey numbers or include a name, like 17 Clévenot.';
     $('usePreset').checked=false;
-    $('regular').value=active?.players.find(p=>p.libero)?.replaced?.label || '';
-    $('returnField').hidden=!active?.players.some(p=>p.libero);
+    $('courtPreset').hidden=!near;
+    const libero=team?.players.find(p=>p.libero);
+    $('regular').value=libero?.replaced?.label || '';
+    $('bench').value=team?.autoLibero?.player.label || '';
+    $('autoLibero').checked=Boolean(team?.autoLibero);
+    $('middles').value=team?.autoLibero ? Math.min(...team.autoLibero.slots.map(i=>team.players[i].zone)) : 2;
     $('teamError').textContent='';
     $('starters').replaceChildren();
     rows.forEach((row,i)=>{
-      const p=active?.players[i] || row;
+      const p=team?.players[i] || (near?row:{label:String(i+1),pass:i>=3});
       const line=el('div',undefined,'starter'), zone=el('select'), label=el('input'), pass=el('input'), libero=el('input');
       for (let z=1;z<=6;z++) zone.add(new Option('Z'+z,z));
       zone.value=p.zone || i+1;
@@ -186,53 +299,102 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       label.required=true;
       pass.type='checkbox'; pass.checked=p.pass;
       libero.type='radio'; libero.name='libero'; libero.checked=Boolean(p.libero);
-      libero.onclick=()=>{$('returnField').hidden=false;};
+      libero.onclick=()=>{pass.checked=true;$('autoLibero').checked=true;lineupFields();};
+      zone.onchange=label.oninput=lineupFields;
       [zone,label,pass,libero].forEach((node,j)=>node.ariaLabel=['Zone','Jersey or name','Passer','Libero'][j]+' for row '+(i+1));
       line.append(zone,label,pass,libero);
       $('starters').append(line);
     });
+    lineupFields();
+    const setter=team?.players.findIndex(p=>p.role==='S');
+    $('setter').value=setter>=0?setter:'';
     $('teamDialog').showModal();
-  };
+  }
+  $('editTeam').onclick=$('editNear').onclick=()=>editTeam('near');
+  $('editFar').onclick=()=>editTeam('far');
   $('noLibero').onclick=()=>{
-    for (const radio of $('starters').querySelectorAll('[type=radio]')) radio.checked=false;
-    $('returnField').hidden=true;
+    const radio=$('starters').querySelector('[type=radio]:checked');
+    if (radio) {
+      radio.checked=false;
+      const [,label,pass]=radio.parentElement.children;
+      $('bench').value=label.value;
+      label.value=$('regular').value;
+      pass.checked=false;
+      $('middles').value=(Number(radio.parentElement.firstChild.value)-1)%3+1;
+    }
+    $('autoLibero').checked=false;
+    lineupFields();
   };
   $('teamForm').onsubmit=e=>{
     e.preventDefault();
     try {
-      const players=Array.from($('starters').children,line=>{
+      const old=editing==='near'?active:active?.far;
+      const regular=old?.players.find(p=>p.libero)?.replaced;
+      const returning=$('regular').value.trim();
+      const players=Array.from($('starters').children,(line,i)=>{
         const [zone,label,pass,libero]=line.children;
         return {...player(label.value,pass.checked),zone:Number(zone.value),libero:libero.checked,
-          replaced:libero.checked && $('regular').value.trim() ? player($('regular').value,false) : null};
+          role:$('setter').value===String(i)?'S':undefined,
+          replaced:libero.checked && returning ?
+            (regular?.label===returning ? regular : player(returning,false)) : null};
       });
       if (new Set(players.map(p=>p.zone)).size!==6) throw Error('Assign each zone exactly once.');
       if (!$('team').value.trim()) throw Error('Enter a team name.');
-      const event={type:'start',team:$('team').value.trim(),rotation:Number($('rotation').value),
+      const lineup={team:$('team').value.trim(),rotation:Number($('rotation').value),
         shirt:Number($('shirt').value),contrast:Number($('contrast').value),players};
+      if ($('autoLibero').checked) {
+        const libero=players.find(p=>p.libero);
+        const zone=libero?.zone || Number($('middles').value);
+        const slots=players.flatMap((p,i)=>(p.zone-zone)%3===0?[i]:[]);
+        if(slots.some(i=>players[i].role==='S')) throw Error('The setter cannot also be an automatic middle blocker.');
+        const previous=old?.autoLibero?.player;
+        const label=libero?.label || $('bench').value.trim();
+        lineup.autoLibero={slots,player:player(label,libero?.pass ?? (previous?.label===label ? previous.pass : true))};
+      }
+      const serving=$('serving').value;
+      // Changing only the shirt colour should never freeze a future rotation
+      // or reset the server if an earlier rally is subsequently corrected.
+      const unchanged=old && serving===active.serving && old.team===lineup.team &&
+        old.rotation===lineup.rotation && players.every((p,i)=>{
+          const q=old.players[i];
+          return p.label===q.label && p.zone===q.zone && p.pass===q.pass && !!p.libero===!!q.libero &&
+            p.replaced?.label===q.replaced?.label && p.role===q.role;
+        }) && lineup.autoLibero?.player.label===old.autoLibero?.player.label &&
+        lineup.autoLibero?.slots.every(i=>old.autoLibero?.slots.includes(i))!==false;
+      const event=unchanged ? {type:'kit',side:editing,shirt:lineup.shirt,contrast:lineup.contrast} :
+        active ? {type:'team',side:editing,lineup,serving:serving===active.serving?undefined:serving} :
+        {type:'start',...lineup,serving};
       timeline([...data.events,{...event,t:time()}]);
       if ($('usePreset').checked) { data.corners=endLine; $('grid').checked=true; }
       record(event);
       $('teamDialog').close();
-      status('Lineup saved. Check the proposed rings, then log the receive.');
+      status(lineup.team+' saved. Use + for the team that wins each rally.');
     } catch(error) {$('teamError').textContent=error.message;}
   };
   $('rotate').onclick=()=>{
     try {
-      if (history.some(({event})=>sameTime(event.t,time()) && event.type==='sideout')) throw Error('Side-out already recorded here.');
+      if (history.some(({event})=>sameTime(event.t,time()) && ['sideout','point'].includes(event.type))) throw Error('Side-out already recorded here.');
       record({type:'sideout'});
       status('Advanced to R'+active.rotation+' at '+stamp(time())+'.');
     } catch(error) {status(error.message);}
   };
   $('sub').onclick=()=>{
     if (!pause()) return;
-    $('outgoing').replaceChildren(...active.players.map((p,i)=>new Option('Z'+p.zone+' · '+p.label,i)));
+    $('subTeam').replaceChildren(new Option(active.team,'near'));
+    if(active.far) $('subTeam').add(new Option(active.far.team,'far'));
+    $('subTeam').onchange();
     $('incoming').value='';
     $('subError').textContent='';
     $('outgoing').onchange();
     $('subDialog').showModal();
   };
+  const changingTeam=()=>$('subTeam').value==='far'?active.far:active;
+  $('subTeam').onchange=()=>{
+    $('outgoing').replaceChildren(...changingTeam().players.map((p,i)=>new Option('Z'+p.zone+' · '+p.label,i)));
+    $('outgoing').onchange();
+  };
   $('outgoing').onchange=()=>{
-    const old=active.players[$('outgoing').value];
+    const old=changingTeam().players[$('outgoing').value];
     $('changeType').value=old.libero?'return':'sub';
     $('newPass').checked=old.pass;
     $('changeType').onchange();
@@ -245,8 +407,8 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     e.preventDefault();
     try {
       const type=$('changeType').value,slot=Number($('outgoing').value);
-      if (type==='libero' && !isBack(active.players[slot].zone)) throw Error('Choose a back-row player.');
-      record({type,slot,player:player($('incoming').value,$('newPass').checked)});
+      if (type==='libero' && !isBack(changingTeam().players[slot].zone)) throw Error('Choose a back-row player.');
+      record({type,side:$('subTeam').value,slot,player:player($('incoming').value,$('newPass').checked)});
       $('subDialog').close();
       status('Lineup change recorded at '+stamp(time())+'.');
     } catch(error) {$('subError').textContent=error.message;}
@@ -315,7 +477,7 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       const raw=await readJerseys(video,people,token.signal);
       if (token!==reading) return;
       const identified=validReadings(raw,people,active.players);
-      const points=fitLineup(expectedLayout(current,data.receives,time()),identified,current);
+      const points=fitLineup(searchLayout(),identified,current);
       const found=points?.filter(p=>p?.read).map(p=>'#'+p.read) || [];
       if (found.length) show(points);
       message(found.length?'Read '+found.join(', ')+'. Verify before accepting. Other labels are estimates.':
@@ -346,21 +508,31 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       data.receives.sort((a,b)=>a.t-b.t);
       save();
       sync(t,true);
-      status('Saved '+team.team+' R'+team.rotation+' at '+stamp(t)+'.');
+      const previous=data.receives.findLast(r=>r.t<t && r.team===team.team && r.rotation===team.rotation);
+      status('Saved '+team.team+' R'+team.rotation+' at '+stamp(t)+'. '+receiveRead(saved,previous));
     } finally {$('log').disabled=false;}
   };
   function context(t) {
-    if (!active) return null;
+    if (!active) return {previous:[]};
     const {team,rotation,players}=active;
     const previous=data.receives.filter(r=>r.t<t-.002 && r.team===team && r.rotation===rotation).slice(-3);
-    return {team,rotation,players,previous:previous.map(r=>({...r,markers:r.markers.map(({signature,...m})=>m)}))};
+    const far=active.far;
+    const changes=history.filter(item=>item.event.t<=t+.002).slice(-5).map(item=>({seconds:item.event.t,event:eventTitle(item)}));
+    return {team,rotation,players,serving:active.serving,changes,far:far && {team:far.team,rotation:far.rotation,players:far.players},previous:previous.map(r=>({...r,markers:r.markers.map(({signature,...m})=>m)}))};
+  }
+  function searchLayout() {
+    const layout=expectedLayout(current,data.receives,time());
+    if (!active.paris || data.receives.some(r=>r.t<=time() && r.team===active.team && r.rotation===active.rotation)) return layout;
+    const template=parisShape(active);
+    return template ? active.players.map(p=>template[p.zone-1]) : layout;
   }
   return {load,sync,mark,drawCourt,cancelScan,finishCourt,context,
     get marking(){return Boolean(corners);},
     get policy(){return current;},
     get state(){return active;},
-    get layout(){return active ? expectedLayout(current,data.receives,time()) : null;},
-    changesDuring:(a,b)=>history.some(({event})=>event.t>a+.002 && event.t<=b+.002 && event.type!=='pass'),
+    get layout(){return active ? searchLayout() : null;},
+    nextChange:a=>history.find(({event,state})=>event.t>a+.002 && state.period!==active?.period)?.event.t,
+    changesDuring:(a,b)=>history.some(({event,state})=>event.t>a+.002 && event.t<=b+.002 && state.period!==stateAt(history,a)?.period),
     passer:(slot,pass)=>record({type:'pass',slot,pass}),
     refresh:()=>sync(time(),true)
   };

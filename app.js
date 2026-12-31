@@ -1,3 +1,7 @@
+import '@fontsource-variable/inter';
+import {openingMarkers} from './paris.js';
+import {createBoard} from './board.js';
+import './board.css';
 import {createScout} from './scout.js';
 import {selectRegion, movablePanel, outline} from './selection.js';
 import {bookmarkShelf, still} from './bookmarks.js';
@@ -8,27 +12,57 @@ import {detect, prepareDetector} from './detection.js';
 const $=id=>document.getElementById(id), v=$('video'), canvas=$('ink'),ctx=canvas.getContext('2d');
 const rows=Array.from({length:6},(_,i)=>({label:String(i+1),pass:i>=3,keys:[]}));
 let layout = null, proposal = null, refitting = false, swapFirst = null, suppressReuse = false;
-let pathKey='';
+let pathKey='',lastPosition=0;
 let chosen=null,url='',fileKey='',area=null,request=null,result=null,frozen=null,a=null,b=null,loop=false;
 const status=s=>$('status').textContent=s;
-function save(){if(!pathKey)return;try{localStorage.setItem(pathKey,JSON.stringify(rows))}catch{status('Browser storage unavailable.')}}
+function save() {
+  if (!pathKey) return;
+  try {
+    // Preserve manual placements exactly and keep long, automatically
+    // sampled paths small enough for local storage.
+    const stored=rows.map(row=>({...row,keys:row.keys.map(k=>{
+      if(!k.auto) return k;
+      const p=k.p;
+      return {t:+k.t.toFixed(4),auto:true,p:p && {...p,x:+p.x.toFixed(5),y:+p.y.toFixed(5)}};
+    })}));
+    localStorage.setItem(pathKey,JSON.stringify(stored));
+  } catch {status('Could not store player paths. Check free space in your browser.');}
+}
+function rememberTime() {
+  if(!fileKey || !v.videoWidth || !Number.isFinite(v.currentTime)) return;
+  try {localStorage.setItem(fileKey+':resume',String(v.currentTime));} catch {}
+}
+window.addEventListener('pagehide',()=>{rememberTime();save();});
 // A different rotation or substitute must not inherit the previous lineup's
 // recorded paths. Revisiting the same event restores its original markers.
 function switchPaths(state) {
-  const next=state ? fileKey+':paths:'+state.period : fileKey;
+  // Replaying a corrected point can change a later lineup without changing
+  // that later event's id. Keep paths separate even when this happens.
+  const base=state ? fileKey+':paths:'+state.period : fileKey;
+  const identity=state && [state.team,...state.players.map(p=>[p.zone,p.label,p.number,!!p.libero])];
+  const next=state ? base+':'+JSON.stringify(identity) : base;
   if (pathKey===next) return;
   save();
   pathKey=next;
   let saved;
-  try { saved=JSON.parse(localStorage.getItem(pathKey)); } catch {}
+  try {
+    saved=JSON.parse(localStorage.getItem(pathKey));
+    if(!saved && state) {
+      const old=JSON.parse(localStorage.getItem(base));
+      if (old?.length===6 && old.every((row,i)=>row.label===state.players[i].label)) saved=old;
+    }
+  } catch {}
+  const opening=!saved && openingMarkers(state,fileKey);
   rows.forEach((row,i)=>{
     Object.assign(row,saved?.[i] || {label:String(i+1),pass:i>=3,keys:[]});
     if (state) {
       row.label=state.players[i].label;
       row.pass=state.players[i].pass;
+      if (opening) row.keys=[{t:84,p:opening[i]}];
     }
   });
 }
+const board=createBoard($('board'),{stamp,status,seek:t=>{v.pause();seekTo(t);}});
 const scout=createScout({
   switchPaths,
   video:v,rows,stamp,seek:seekTo,status,reset:resetTracker,view:roster,
@@ -53,6 +87,11 @@ const scout=createScout({
   }
 });
 const setup=()=>scout.layout || layout;
+function syncBoard(points) {
+  const court=scout.policy.court;
+  board.update({near:scout.state,far:scout.state?.far,serving:scout.state?.serving,time:v.currentTime,
+    points:court ? points.map(p=>p ? {...court.metres(p),estimated:Boolean(p.estimated),suggested:Boolean(p.suggested)} : null) : []});
+}
 function updateSetup() {
   $('apply').hidden = !proposal;
   $('refit').hidden = !setup() || Boolean(proposal) || Boolean(frozen);
@@ -66,7 +105,7 @@ function updateSetup() {
     refitting ? 'Looking for players…' :
     proposal && scout.state ? count+'/6 proposed · Check labels. Missing or conflicting players stay blank.' :
     proposal ? count+' detected. Purple labels are proposed by position. Amber rings are estimates. Play or Mark in accepts the setup.' :
-    scout.state ? 'Check jersey labels after each rotation. Click a row to correct its ring.' :
+    scout.state ? 'Drag a ring while paused to correct it, or choose + to place a missing player.' :
     layout ? 'Setup saved for this match. Pause at the next serve receive to reuse it.' :
     'Place all six rings to remember your setup.';
 }
@@ -155,7 +194,7 @@ function roster(){
     const selected=scout.state?.players[i] || r;
     const row=document.createElement('div');row.className='row';
     const btn=document.createElement('button');btn.textContent=position(r,v.currentTime)?'●':'+';btn.title=btn.ariaLabel='Place player '+(i+1);btn.classList.toggle('active',chosen===i);
-    btn.onclick=()=>{if(!v.videoWidth)return status('Open a video first.');v.pause();closeAsk();swapFirst=null;chosen=i;roster();status('Click between this player’s shoes.')};
+    btn.onclick=()=>{if(!v.videoWidth)return status('Open a video first.');v.pause();closeAsk();swapFirst=null;chosen=i;roster();$('stage').scrollIntoView({block:'nearest'});status('Click between this player’s shoes.')};
     const name=document.createElement('input');name.type='text';name.value=selected.label;name.readOnly=Boolean(scout.state);if(name.readOnly)name.title='Use Lineup or Sub / libero to edit';name.maxLength=24;name.ariaLabel='Player name or jersey '+(i+1);name.oninput=()=>{r.label=name.value;save();draw()};
     const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=selected.pass;check.onchange=()=>{if(scout.state)scout.passer(i,check.checked);else{r.pass=check.checked;save();draw()}};label.append(check,' Passer');row.append(btn,name,label);$('roster').append(row);
   });
@@ -227,6 +266,7 @@ const tracking = text => $('tracking').textContent = text;
 function resetTracker(clearDetections = true) {
   refitting = false;
   if (clearDetections) {
+    ringDrag=null;
     scout.cancelScan();
     proposal = null;
     swapFirst = null;
@@ -243,8 +283,10 @@ function resetTracker(clearDetections = true) {
   tracking('');
 }
 
+let detectorAttempted=false;
 async function warmup() {
   if (ready) return;
+  detectorAttempted=true;
   tracking('Loading player detector…');
   try {
     await prepareDetector();
@@ -268,7 +310,7 @@ async function samplePlayers(time, follow) {
     indices = rows.map(row=>nextKeyIndex(row.keys,time));
     const available = rows.map((row,i) => {
       const key = row.keys[indices[i]-1], next = row.keys[indices[i]];
-      return key && !next?.auto && (key.auto || key.p) && time-key.t <= 1.5;
+      return key && !next?.auto && (key.auto || key.p) && time-key.t <= (activeRows[i]?3.25:1.5);
     });
     if (!formation || available.some((yes,i)=>{
       const key = rows[i].keys[indices[i]-1];
@@ -281,7 +323,8 @@ async function samplePlayers(time, follow) {
     }
     lastSample = time;
   }
-  const reuse = setup() && $('reuse').checked && v.paused && !suppressReuse;
+  if (!v.paused && !formation) return;
+  const reuse = v.paused && $('reuse').checked && !suppressReuse && setup();
   if (!refitting && (!follow || !formation) && ((!$('hints').checked && !reuse) ||
       rows.every(row=>position(row,time)))) return;
   const generation = epoch;
@@ -327,15 +370,18 @@ function place(index,p) {
   if ($('follow').checked) warmup();
 }
 
+let ringDrag=null;
 function draw(){
   const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);const markers = frozen || formationAt(v.currentTime);
+  if (ringDrag?.point && !frozen) markers[ringDrag.index].point=ringDrag.point;
   scout.drawCourt(ctx,w,h);
   const pts = markers.map(marker=>marker.point);
+  syncBoard(v.seeking ? [] : pts);
   ctx.save();
   ctx.shadowColor = '#061822';
   ctx.shadowBlur = 3;
   ctx.lineWidth = 2.5;
-  if (!frozen && $('hints').checked && Math.abs(v.currentTime-detectionTime) < .4) {
+  if (!frozen && v.paused && $('hints').checked && Math.abs(v.currentTime-detectionTime) < .4) {
     ctx.strokeStyle = '#f6ffff';
     ctx.setLineDash([5,3]);
     for (const p of suggestions(detections,pts,scout.policy)) {
@@ -361,8 +407,20 @@ function draw(){
     ctx.stroke();
     ctx.setLineDash([]);
   }
+  const captions=[];
   pts.forEach((p,i)=>{if(!p)return;ctx.strokeStyle=swapFirst===i?'#ff6d91':p.estimated?'#ffbc4a':p.read?'#99e8ff':proposal || p.suggested?'#bdabff':'#5affea';ctx.beginPath();ctx.ellipse(p.x*w,p.y*h,Math.max(12,w*.022),Math.max(4,h*.011),0,0,Math.PI*2);ctx.stroke();
-    ctx.font='bold 13px system-ui';ctx.textAlign='center';ctx.strokeStyle='#112020';ctx.lineWidth=3;ctx.strokeText(markers[i].label,p.x*w,p.y*h-9);ctx.fillStyle='white';ctx.fillText(markers[i].label,p.x*w,p.y*h-9);ctx.strokeStyle='#5affea';ctx.lineWidth=2});
+    const jersey=scout.state?.players[i]?.number;
+    const label=jersey && (!v.paused || w<550) ? '#'+jersey : markers[i].label;
+    ctx.font='bold 13px "Inter Variable", sans-serif';
+    const half=ctx.measureText(label).width/2+3;
+    const x=Math.max(half,Math.min(w-half,p.x*w));
+    let y=Math.max(14,p.y*h-9);
+    while(y>30 && captions.some(c=>Math.abs(c.x-x)<half+c.half && Math.abs(c.y-y)<15)) y-=16;
+    captions.push({x,y,half});
+    ctx.textAlign='center';ctx.strokeStyle='#112020';ctx.lineWidth=3;
+    ctx.strokeText(label,x,y);ctx.fillStyle='white';ctx.fillText(label,x,y);
+    ctx.strokeStyle='#5affea';ctx.lineWidth=2;
+  });
   ctx.restore();
   if (area && v.paused) outline(ctx,area,true);
 }
@@ -372,10 +430,14 @@ new ResizeObserver(fit).observe($('stage'));
 function openMatch(source, name, key) {
   closeAsk();
   v.pause();
-  if (fileKey) save();
+  if (fileKey) {rememberTime();save();}
   if (url.startsWith('blob:')) URL.revokeObjectURL(url);
   url = source;
   fileKey = key;
+  lastPosition=0;
+  try {lastPosition=Number(localStorage.getItem(fileKey+':resume'));} catch {}
+  $('resume').hidden=!(lastPosition>5);
+  $('resume').textContent='Resume '+stamp(lastPosition);
   bookmarks.load(key);
   $('time').setCustomValidity('');
   pathKey='';
@@ -390,11 +452,18 @@ function openMatch(source, name, key) {
   }
   suppressReuse = false;
   scout.finishCourt();
+  board.load(key);
   scout.load(key);
   resetTracker();chosen=null;a=b=null;loop=false;
   if ($('hints').checked || (setup() && $('reuse').checked) || ($('follow').checked && rows.some(r=>r.keys.length))) warmup();
-  bounds();roster();v.src=url;$('title').textContent=name;status('Place or adjust your near-side players.');
+  bounds();roster();v.src=url;$('title').textContent=name;status('Pause before a serve. Set up your teams or drag over the video to ask the coach.');
 }
+$('resume').onclick=()=>{
+  if(!v.videoWidth) return;
+  v.pause();
+  seekTo(lastPosition);
+  $('resume').hidden=true;
+};
 $('file').onchange = () => {
   const f = $('file').files[0];
   if (f) openMatch(URL.createObjectURL(f), f.name, 'rally-v1:'+JSON.stringify([f.name,f.size,f.lastModified]));
@@ -426,9 +495,11 @@ async function loadLibrary() {
   }
 }
 $('library').onclick = () => { $('matches').showModal(); if (!$('refresh').disabled) loadLibrary(); };
+$('openLibrary').onclick=()=>$('library').click();
+$('openFile').onclick=()=>$('file').click();
 $('dismiss').onclick = () => $('matches').close();
 $('refresh').onclick = loadLibrary;
-v.onloadedmetadata=()=>{$('empty').hidden=true;$('seek').max=v.duration;$('duration').textContent='/ '+stamp(v.duration);fit()};
+v.onloadedmetadata=()=>{v.playbackRate=Number($('rate').value);$('empty').hidden=true;$('seek').max=v.duration;$('duration').textContent='/ '+stamp(v.duration);fit()};
 v.onerror=()=>status('This video could not be decoded. Try an H.264 MP4 or WebM.');
 function locationOf(e){const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}}
 canvas.onclick = e => {
@@ -559,8 +630,68 @@ $('snip').onclick = () => {
   showSelection({x:.25,y:.25,width:.5,height:.5});
 };
 $('close').onclick = closeAsk;
+const cues={
+  receive:'Who owns each seam in this serve receive? Compare the passing line with any earlier receive in this rotation. Where would you serve next, and why?',
+  setter:'Track the setter from before service contact to the first attack. What does their starting zone let the blockers predict, and what should I watch to verify it?',
+  block:'Read the block and the defenders behind it. Which attacker has the best option, and how could the defense take it away?',
+  board:'Compare my board positions and arrows with what happens on film. Which adjustment would you try, what does it expose, and how could the opponent respond?'
+};
+for (const button of document.querySelectorAll('[data-cue]')) button.onclick=()=>{
+  if(!v.videoWidth) return status('Open a video first.');
+  pauseForSelection();
+  showSelection({x:.06,y:.26,width:.88,height:.72});
+  $('question').value=cues[button.dataset.cue];
+  $('question').focus({preventScroll:true});
+  $('ask').scrollIntoView({block:'nearest'});
+};
+fetch('/api/coach').then(r=>r.json()).then(models=>{
+  for(const option of $('coachMode').options) option.textContent+=' · '+models[option.value];
+  $('read').title='Send player crops to '+models.jerseys+' using OpenAI credits';
+}).catch(()=>{});
+document.addEventListener('keydown',e=>{
+  if(e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !v.videoWidth ||
+     document.querySelector('dialog[open]') || e.target.closest('input,textarea,button,select,summary,[contenteditable],#board')) return;
+  if (e.key===' ') {e.preventDefault();$('play').click();}
+  else if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
+    e.preventDefault();
+    v.pause();
+    seekTo(v.currentTime+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?1:1/30));
+  } else if(e.key==='Escape') closeAsk();
+});
+// Pause-and-drag a ring to correct it without leaving the video. Only grab
+// the ellipse itself; dragging a player's torso still creates a question.
+canvas.addEventListener('pointerdown',e=>{
+  if (!v.paused || !e.isPrimary || e.button!==0 || e.shiftKey || area || frozen || preparing ||
+      v.seeking || !v.videoWidth || scout.marking || chosen!==null || swapFirst!==null) return;
+  const start=locationOf(e);
+  const d=formationAt(v.currentTime).map(({point:p})=>p ?
+    Math.hypot((start.x-p.x)*canvas.width/Math.max(16,canvas.width*.024),
+      (start.y-p.y)*canvas.height/Math.max(10,canvas.height*.015)) : Infinity);
+  const min=Math.min(...d);
+  if(min>1) return;
+  ringDrag={id:e.pointerId,index:d.indexOf(min),start};
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove',e=>{
+  if (ringDrag?.id!==e.pointerId) return;
+  const p=locationOf(e),s=ringDrag.start;
+  if(Math.hypot((p.x-s.x)*canvas.width,(p.y-s.y)*canvas.height)<3) return;
+  ringDrag.point={x:Math.min(1,Math.max(0,p.x)),y:Math.min(1,Math.max(0,p.y))};
+  draw();
+});
+canvas.addEventListener('pointerup',e=>{
+  if(ringDrag?.id!==e.pointerId) return;
+  const {index,point}=ringDrag;
+  ringDrag=null;
+  if(!point) return;
+  acceptSetup();
+  place(index,point);
+  roster();
+  status('Corrected '+rows[index].label+' at '+stamp(v.currentTime)+'.');
+});
+canvas.addEventListener('lostpointercapture',()=>{ringDrag=null;});
 selectRegion(canvas,{
-  enabled: () => v.videoWidth && !scout.marking && chosen === null && swapFirst === null,
+  enabled: () => v.videoWidth && !ringDrag && !scout.marking && chosen === null && swapFirst === null,
   get: () => area,
   preview: rect => { area = rect; draw(); },
   commit: showSelection,
@@ -570,10 +701,23 @@ movablePanel($('ask'),$('handle'),$('dock'));
 
 function showResult(item) {
   result = item;
+  $('followUp').checked=true;
   $('response').hidden = false;
   $('return').textContent = '↗ '+stamp(item.area.t);
   $('asked').textContent = item.question;
-  $('answer').textContent = item.answer;
+  $('answer').replaceChildren();
+  // Replay a cited moment without leaving the answer or making another call.
+  for(const part of item.answer.split(/(\b(?:\d+:)?\d+:[0-5]\d(?:\.\d+)?\b)/)) {
+    const t=part.split(':').reduce((n,x)=>n*60+Number(x),0);
+    if(!part.includes(':') || !Number.isFinite(t) || t>v.duration) { $('answer').append(part); continue; }
+    const link=document.createElement('button');
+    link.textContent=part;
+    link.type='button';
+    link.className='citation';
+    link.title='Jump to '+part;
+    link.onclick=()=>{v.pause();seekTo(t);};
+    $('answer').append(link);
+  }
   $('saveStatus').textContent = '';
   $('bookmark').disabled = Boolean(item.id);
   $('bookmark').textContent = item.id ? 'Bookmarked' : 'Bookmark';
@@ -619,6 +763,26 @@ $('ask').onsubmit = async e => {
   draw();
   // Keep the frame and prompt together even if the user seeks while waiting.
   const draft = {match:fileKey,area:selection,formation,question,image:still(v,canvas)};
+  const context={...scout.context(selection.t),board:board.context()};
+  if (result && $('followUp').checked) context.previousQuestion={question:result.question,answer:result.answer.slice(0,3500),seconds:result.area.t};
+  if (!frozen) {
+    // Sparse recorded paths give the coach additional temporal context. Never
+    // sample across a substitution or into an unrecorded stretch of movement.
+    const movement=[];
+    for (const offset of [-2,-1,-.5,.5,1,2]) {
+      const t=selection.t+offset;
+      if(t<0 || t>v.duration || scout.changesDuring(Math.min(selection.t,t),Math.max(selection.t,t))) continue;
+      const points=rows.map(r=>{
+        const i=nextKeyIndex(r.keys,t);
+        const k=r.keys[i-1];
+        if (!k?.p || t-k.t>.18) return null;
+        return {x:+k.p.x.toFixed(3),y:+k.p.y.toFixed(3),estimated:!!k.p.estimated};
+      });
+      if (points.some(Boolean)) movement.push({seconds:t,points});
+    }
+    if(movement.length) context.estimatedMotionInMarkerOrder=movement;
+  }
+  const mode=$('coachMode').value;
   const active = request = new AbortController();
   const write = text => { if (request === active) $('answer').textContent = text; };
   result = null;
@@ -627,7 +791,7 @@ $('ask').onsubmit = async e => {
   $('submit').disabled = true;
   try {
     write('Preparing frames…');
-    const answer = await analyze(url,selection,question,formation,active.signal,write,scout.context(selection.t));
+    const answer = await analyze(url,selection,question,formation,active.signal,write,context,mode);
     if (request === active) {
       showResult({...draft,answer});
       if ($('question').value.trim() === question) $('question').value = '';
@@ -641,7 +805,26 @@ $('ask').onsubmit = async e => {
 $('prepare').onclick = async () => {
   if (preparing) { resetTracker(); status('Tracking cancelled.'); return; }
   scout.cancelScan();
-  if (a === null || b === null) return status('Mark the start and end of a rally first.');
+  if (!v.videoWidth || v.seeking) return status('Open a match and pause at the start of the rally.');
+  v.pause();
+  if (a===null || (b!==null && (v.currentTime<a-.01 || v.currentTime>b+.01))) {
+    a=v.currentTime; b=null; loop=false;
+  }
+  if (b===null) {
+    b=Math.min(a+8,v.duration,(scout.nextChange(a) ?? Infinity)-.01);
+    if (b-a<.1) {b=null;return status('Choose an earlier frame to track.');}
+    bounds();
+  }
+  if (Math.abs(a-v.currentTime)<.01 && !proposal && !rows.some(row=>position(row,a)) && setup()) {
+    await warmup();
+    if(!ready || v.seeking || Math.abs(a-v.currentTime)>.01) return;
+    const token=epoch;
+    while (busy && token===epoch) await new Promise(resolve=>setTimeout(resolve,30));
+    if(token!==epoch) return;
+    if(Math.abs(a-detectionTime)>.001) await samplePlayers(a,false);
+    if(token!==epoch) return;
+    if(!proposal) proposal=fitLineup(setup(),detections,scout.policy);
+  }
   if (Math.abs(a-v.currentTime)<.01) acceptSetup();
   const start = a, end = b;
   if (scout.changesDuring(Math.min(start,v.currentTime),Math.max(end,v.currentTime))) return status('Track one lineup at a time. Seek to the marked start and check the interval.');
@@ -687,7 +870,9 @@ $('prepare').onclick = async () => {
     check();
     rows.forEach((row,i)=>row.keys = paths[i]);
     seekTo(start);
-    status('Rally tracked. Play or scrub to check the rings.');
+    const lost=rows.filter(row=>!row.keys[nextKeyIndex(row.keys,end)-1]?.p);
+    const review=lost.length ? 'Check the final positions of '+lost.map(row=>row.label).join(', ')+'.' : 'Play or loop the clip to review movement.';
+    status('Tracked '+stamp(start)+' – '+stamp(end)+'. '+review);
     save();
   } catch (error) {
     if (generation === epoch) status('Rally tracking stopped. '+error.message);
@@ -699,7 +884,8 @@ $('prepare').onclick = async () => {
   }
 };
 
-function bounds(){$('loop').setAttribute('aria-pressed',loop);$('bounds').textContent=(a===null?'—':stamp(a))+' – '+(b===null?'—':stamp(b));$('loop').textContent=loop?'Loop on':'Loop off'}
+$('clearMarks').onclick=()=>{if(preparing)resetTracker();a=b=null;loop=false;bounds();};
+function bounds(){$('clearMarks').hidden=a===null;$('loop').setAttribute('aria-pressed',loop);$('bounds').textContent=(a===null?'—':stamp(a))+' – '+(b===null?'—':stamp(b));$('loop').textContent=loop?'Loop on':'Loop off'}
 $('start').onclick=()=>{if(!v.videoWidth)return;if(preparing)resetTracker();acceptSetup();a=v.currentTime;if(b<=a)b=null;loop=false;bounds()};
 $('end').onclick=()=>{if(a===null||v.currentTime<=a)return status('Mark an earlier start first.');if(preparing)resetTracker();b=v.currentTime;bounds()};
 $('loop').onclick=()=>{if(a===null||b===null)return status('Mark both rally boundaries first.');loop=!loop;if(loop)seekTo(a);bounds()};
@@ -710,6 +896,16 @@ $('play').onclick = async () => {
   scout.cancelScan();
   scout.finishCourt();
   if (preparing) resetTracker();
+  ringDrag=null;
+  if (!proposal && !suppressReuse && setup() && $('reuse').checked && !rows.some(r=>position(r,v.currentTime))) {
+    const token=epoch;
+    await warmup();
+    while (busy && token===epoch) await new Promise(resolve=>setTimeout(resolve,25));
+    if(token!==epoch) return;
+    await samplePlayers(v.currentTime,false);
+    if(token!==epoch) return;
+    proposeSetup();
+  }
   acceptSetup();
   suppressReuse = false;
   swapFirst = null;
@@ -724,15 +920,21 @@ $('play').onclick = async () => {
   }
   if (generation === epoch) v.play().catch(e=>status(e.message));
 };
-v.onplay=()=>{$('play').textContent='Pause'};v.onpause=()=>{$('play').textContent='Play';if(fileKey)save();proposeSetup()};
+v.onplay=()=>{$('play').textContent='Pause'};
+v.onpause=()=>{
+  $('play').textContent='Play';
+  if(fileKey) {save();rememberTime();}
+  proposeSetup();
+};
 v.onseeking=()=>{scout.finishCourt();suppressReuse=false;resetTracker()};
 v.onseeked=()=>{scout.sync(v.currentTime,true);roster();draw()};
 $('rate').onchange=()=>v.playbackRate=Number($('rate').value);$('lines').onchange=draw;
 function tick(){
  if(v.videoWidth){const t=v.currentTime;
  if (!v.seeking) scout.sync(t);
+ if (!ready && !busy && !preparing && !detectorAttempted && setup() && $('reuse').checked) warmup();
  if(loop&&!v.paused&&t>=b){v.currentTime=a}
- else if (!v.seeking && (refitting || $('hints').checked || (v.paused && setup() && $('reuse').checked) || (!v.paused && $('follow').checked))) {
+ else if (!v.seeking && (refitting || (v.paused && ($('hints').checked || (setup() && $('reuse').checked))) || (!v.paused && $('follow').checked))) {
    samplePlayers(t,!v.paused && $('follow').checked);
  }
  $('seek').value=t;

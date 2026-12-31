@@ -48,7 +48,9 @@ function shirt(box, pixels, width, height, top=.18, bottom=.47) {
       const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
       const high = Math.max(r,g,b);
       const spread = high - Math.min(r,g,b);
-      if (spread < 26) bins[high < 75 ? 6 : high < 155 ? 7 : 8]++;
+      // Bright fabric often takes a pale blue tint from the court lights.
+      // Saturation is relative to brightness, including on a white jersey.
+      if (spread < Math.max(26,high*.31)) bins[high < 75 ? 6 : high < 155 ? 7 : 8]++;
       else {
         const hue = high === r ? (g-b)/spread : high === g ? 2+(b-r)/spread : 4+(r-g)/spread;
         bins[(Math.round(hue)+6)%6]++;

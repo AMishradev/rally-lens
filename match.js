@@ -4,50 +4,199 @@ export function numberOf(label) {
   return String(label).match(/(?:^|\s|#)(\d{1,2})(?=\s|$)/)?.[1] || '';
 }
 
-function validate(players) {
+const sides=['near','far'];
+const onSide=(state,side)=>side==='far' ? state?.far : state;
+
+// The near lineup shares the top level with the match metadata for backwards
+// compatibility. Only the team fields travel across the net on a change of ends.
+function lineupOf({team,rotation,shirt,contrast,players,autoLibero}) {
+  return {team,rotation,shirt,contrast,players,autoLibero};
+}
+
+function distinct(players) {
   const labels=new Set(), numbers=new Set();
-  let liberos=0;
   for (const p of players) {
-    if (!p.label || labels.has(p.label) || (p.number && numbers.has(p.number))) {
-      throw Error('Use six distinct names and jersey numbers.');
+    if (!p?.label?.trim() || labels.has(p.label) || (p.number && numbers.has(String(p.number)))) {
+      throw Error('Use distinct names and jersey numbers for all players, including the libero.');
     }
     labels.add(p.label);
-    if (p.number) numbers.add(p.number);
-    if (p.libero && (++liberos>1 || !isBack(p.zone))) throw Error('Choose one back-row libero in zone 1, 5 or 6.');
+    if (p.number) numbers.add(String(p.number));
   }
 }
 
+function validate({players,autoLibero}) {
+  if (players.length!==6 || new Set(players.map(p=>p.zone)).size!==6 ||
+      players.some(p=>!Number.isInteger(p.zone) || p.zone<1 || p.zone>6)) {
+    throw Error('Assign each zone exactly once.');
+  }
+  distinct(players);
+  const liberos=players.filter(p=>p.libero);
+  if (liberos.length>1 || liberos.some(p=>!isBack(p.zone))) {
+    throw Error('Choose one back-row libero in zone 1, 5 or 6.');
+  }
+  if (!autoLibero) return;
+  const {slots,player}=autoLibero;
+  if (!Array.isArray(slots) || slots.length!==2 || !slots.every(i=>Number.isInteger(i) && players[i]) ||
+      Math.abs(players[slots[0]].zone-players[slots[1]].zone)!==3) {
+    throw Error('Choose two middle blockers opposite each other in the service order.');
+  }
+  // Check the regulars too, even when one is off the court for the libero.
+  distinct([...players.map(p=>p.libero ? p.replaced : p),player]);
+}
+
+// Some earlier lineups only named the libero. Never invent a jersey number.
+function backfill(players) {
+  for (const p of players) {
+    if (!p.libero || p.replaced?.label) continue;
+    let label='Middle (unknown)';
+    while (players.some(other=>other.label===label)) label+='?';
+    p.replaced={label,number:'',pass:false};
+  }
+}
+
+function restore(player) {
+  return {...player.replaced,zone:player.zone};
+}
+
+function exchange(team,serving) {
+  const {players,autoLibero}=team;
+  const current=players.findIndex(p=>p.libero);
+  if (current!==-1) {
+    const p=players[current];
+    // A manual replacement can stay on through the back row. In automatic
+    // mode the regular must also be on court to serve from zone 1.
+    if (isBack(p.zone) && !(autoLibero && serving && p.zone===1)) return;
+    players[current]=restore(p);
+  }
+  if (!autoLibero) return;
+  const slot=autoLibero.slots.find(i=>{
+    const zone=players[i].zone;
+    return isBack(zone) && !(serving && zone===1);
+  });
+  if (slot===undefined) return;
+  const old=players[slot];
+  players[slot]={...autoLibero.player,zone:old.zone,libero:true,replaced:old};
+}
+
+function editPlayer(team,event,serving) {
+  const {players,autoLibero}=team;
+  const {type,slot,player}=event;
+  const old=players[slot];
+  if (!old) throw Error('Choose a player in this lineup.');
+  if (type==='pass') {
+    old.pass=event.pass;
+    if (old.libero && autoLibero) autoLibero.player.pass=event.pass;
+  } else if (type==='return') {
+    if (!old.libero) throw Error('Choose a libero to replace.');
+    players[slot]=restore(old);
+  } else {
+    if (old.libero) throw Error('Return the original player before making this change.');
+    const libero=type==='libero';
+    if (libero && autoLibero) {
+      if (serving && old.zone===1) throw Error('The libero cannot serve. Wait until the team loses service.');
+      autoLibero.player={...player};
+    }
+    // Middle assignments belong to service-order slots. A regular substitute
+    // in that slot will be the one restored on the next libero return.
+    players[slot]={...player,zone:old.zone,libero,replaced:libero ? old : null};
+    if (!libero && old.role && player.role===undefined) players[slot].role=old.role;
+  }
+}
+
+function sameLineup(a,b) {
+  return a && a.team===b.team && a.rotation===b.rotation && a.players.every((p,i)=>{
+    const q=b.players[i];
+    return p.zone===q.zone && p.label===q.label && p.number===q.number && !!p.libero===!!q.libero;
+  });
+}
+
 export function advance(before,event) {
-  const state = event.type==='start' ? structuredClone(event) : structuredClone(before);
+  const {type,side='near'}=event;
+  const state=structuredClone(type==='start' ? event : before);
   if (!state) throw Error('Save a starting lineup first.');
   state.t=event.t;
-  if (event.type!=='pass') {
-    state.since=event.t;
-    state.period=event.id;
+  state.serving ??= 'far';
+  const previousServe=state.serving;
+  if (type==='team') {
+    const edited=event.lineup && lineupOf(structuredClone(event.lineup));
+    if (side==='far') state.far=edited;
+    else if (edited) Object.assign(state,edited);
+    else throw Error('Save a near lineup first.');
+    state.serving=event.serving ?? state.serving;
+  } else if (type==='ends') {
+    if (!state.far) throw Error('Save both lineups before changing ends.');
+    const near=lineupOf(state);
+    Object.assign(state,lineupOf(state.far));
+    state.far=near;
+    state.serving=state.serving==='near' ? 'far' : 'near';
   }
-  if (event.type==='sideout') {
-    state.rotation=state.rotation%6+1;
-    state.players=state.players.map(player=>{
-      const zone=player.zone===1 ? 6 : player.zone-1;
-      if (player.libero && !isBack(zone)) {
-        if (!player.replaced) throw Error('Enter the player returning for the libero before rotating.');
-        return {...player.replaced,zone};
-      }
-      return {...player,zone};
-    });
-  } else if (event.type==='sub' || event.type==='libero' || event.type==='return') {
-    const old=state.players[event.slot];
-    if (event.type==='return') {
-      if (!old.libero || !old.replaced) throw Error('Choose a libero with a recorded replacement.');
-      state.players[event.slot]={...old.replaced,zone:old.zone};
-    } else {
-      if (old.libero) throw Error('Return the original player before making this change.');
-      state.players[event.slot]={...event.player,zone:old.zone,libero:event.type==='libero',
-        replaced:event.type==='libero' ? old : null};
+  for (const name of sides) {
+    const lineup=onSide(state,name);
+    if (!lineup) continue;
+    backfill(lineup.players);
+    if (type==='start' || (type==='team' && name===side)) {
+      validate(lineup);
+      // Rebuild automatic assignments from the six regulars. The user may
+      // have edited the middle slots or the libero while one was on court.
+      if (lineup.autoLibero) lineup.players=lineup.players.map(p=>p.libero ? restore(p) : p);
     }
-  } else if (event.type==='pass') state.players[event.slot].pass=event.pass;
-  validate(state.players);
+  }
+
+  const target=onSide(state,side);
+  if (type==='kit') {
+    if (!target) throw Error('Save a lineup for this side first.');
+    target.shirt=event.shirt;
+    target.contrast=event.contrast;
+  } else if (type==='point' || type==='sideout') {
+    const winner=type==='point' ? event.winner : side;
+    const gaining=onSide(state,winner);
+    if (gaining && (type==='sideout' || winner!==state.serving)) {
+      gaining.rotation=gaining.rotation%6+1;
+      for (const p of gaining.players) p.zone=p.zone===1 ? 6 : p.zone-1;
+    }
+    state.serving=winner;
+  } else if (['sub','libero','return','pass'].includes(type)) {
+    if (!target) throw Error('Save a lineup for this side first.');
+    editPlayer(target,event,state.serving===side);
+  }
+  if (!sides.includes(side) || !sides.includes(state.serving)) throw Error('Choose the near or far team.');
+  for (const name of sides) {
+    const team=onSide(state,name), previous=onSide(before,name);
+    if (!team) continue;
+    if (type==='start' || type==='sideout' || (type==='team' && name===side) ||
+        (type!=='ends' && previousServe!==state.serving)) {
+      exchange(team,state.serving===name);
+    }
+    validate(team);
+    // Video paths follow actual personnel and zones, independently per team.
+    if (type==='start' || type==='ends' || !sameLineup(previous,team)) {
+      team.since=event.t;
+      team.period=event.id;
+    } else {
+      team.since=previous.since;
+      team.period=previous.period;
+    }
+  }
   return state;
+}
+
+export function describePoint(before,state) {
+  const team=onSide(state,state.serving);
+  const title=team?.team || (state.serving==='far' ? 'Far team' : 'Near team');
+  const result=before?.serving===state.serving ? 'Point' : 'Side-out';
+  const server=team?.players.find(p=>p.zone===1);
+  const parts=[title,result];
+  if (team) parts.push('R'+team.rotation,server.label+' serves');
+  for (const side of sides) {
+    const old=onSide(before,side), current=onSide(state,side);
+    if (!old || !current) continue;
+    current.players.forEach((p,i)=>{
+      const was=old.players[i];
+      if (p.libero && !was.libero) parts.push(current.team+' · L '+p.label+' in for '+was.label);
+      if (!p.libero && was.libero) parts.push(current.team+' · '+p.label+' returns for L '+was.label);
+    });
+  }
+  return parts.join(' · ');
 }
 
 // Recompute from recorded events, including when a reviewer inserts an earlier

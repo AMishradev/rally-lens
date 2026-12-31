@@ -8,9 +8,10 @@
 </head>
 <body>
 <header>
-  <strong><i aria-hidden="true"></i> Rally Lens</strong><span>Film room</span>
-  <button id="library" class="action">Match library</button>
-  <label class="local-file">Open local file<input id="file" type="file" accept="video/*"></label>
+  <strong><svg viewBox="0 0 32 32" width="29" height="29" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="16" cy="16" r="13"/><path d="M4 11 Q12 8 20 15 L22 27 M16 3 Q23 6 28 13 M20 15 Q11 17 7 25 M17 11 Q13 12 4 19 M13 19 Q13 25 16 29"/></svg>Rally Lens</strong>
+  <h1 id="title">Film room</h1>
+  <button id="library" class="action"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6V4h7l2 3h9v12H3zM3 10h18"/></svg>Match library</button>
+  <label class="local-file">Open file<input id="file" type="file" accept="video/*"></label>
 </header>
 <dialog id="matches">
   <div class="dialog-head"><h2>Match library</h2><button id="dismiss" aria-label="Close library">×</button></div>
@@ -20,7 +21,7 @@
 </dialog>
 <dialog id="teamDialog">
   <form id="teamForm">
-    <div class="dialog-head"><h2>Set the near-side lineup</h2><button type="button" data-close>×</button></div>
+    <div class="dialog-head"><h2 id="lineupTitle">Near-side lineup</h2><button type="button" data-close>×</button></div>
     <p id="effective"></p>
     <div class="fields">
       <label>Team<input id="team" required maxlength="40" placeholder="France"></label>
@@ -28,12 +29,24 @@
       <label>Team jersey<select id="shirt"></select></label>
       <label>Libero jersey<select id="contrast"></select></label>
     </div>
-    <label><input type="checkbox" id="usePreset"> Use the France–Poland end-line court preset</label>
-    <p>Enter the service order at this moment. Zones 4, 3, 2 are at the net. Zones 5, 6, 1 are at the back. Use official positions even if receivers are stacked.</p>
+    <div class="fields">
+      <label>Serving team<select id="serving"><option value="far">Far side</option><option value="near">Near side</option></select></label>
+      <label>Setter<select id="setter"></select></label>
+    </div>
+    <label id="courtPreset"><input type="checkbox" id="usePreset"> Use the France–Poland end-line court preset</label>
+    <p>Enter the six players on court in rotation order, even when they’re stacked. Mark the libero if they’re on court.</p>
     <div class="starter"><small>Zone</small><small>Jersey / name</small><small>Pass</small><small>Libero</small></div>
     <div id="starters"></div>
     <button type="button" id="noLibero">No libero on court</button>
     <label id="returnField" hidden>Player replaced by the libero<input id="regular" maxlength="24" placeholder="Jersey or name"></label>
+    <div class="liberoConfig">
+      <label><input type="checkbox" id="autoLibero"> Automatic libero exchanges</label>
+      <div id="liberoFields" hidden>
+        <label id="benchField">Libero on bench<input id="bench" maxlength="24" placeholder="Jersey or name"></label>
+        <label id="middleField">Middle blockers’ zones<select id="middles"></select></label>
+        <small id="exchangeNote"></small>
+      </div>
+    </div>
     <p id="teamError" role="alert"></p>
     <button class="primary">Save lineup from here</button>
   </form>
@@ -41,6 +54,7 @@
 <dialog id="subDialog">
   <form id="subForm">
     <div class="dialog-head"><h2>Change the lineup</h2><button type="button" data-close>×</button></div>
+    <label>Team<select id="subTeam"></select></label>
     <label>Outgoing player<select id="outgoing"></select></label>
     <label>Change<select id="changeType"><option value="sub">Substitution</option><option value="libero">Libero enters</option><option value="return">Libero leaves</option></select></label>
     <div id="incomingFields">
@@ -53,16 +67,26 @@
 </dialog>
 <main>
   <section class="film">
-    <h1 id="title">Match review</h1>
+    <div class="matchbar">
+      <div id="setupBar"><strong>Start a match</strong><span> Add lineups, or use the board on its own.</span></div>
+      <div id="points" hidden>
+        <div id="serveLabel"></div>
+        <button id="wonNear"></button><button id="wonFar"></button>
+        <button id="undoPoint" title="Undo the latest point at or before this frame">Undo</button>
+      </div>
+      <button id="resume" hidden>Resume</button>
+      <button id="preset" title="Load both lineups, court and rings at 1:24 in the end-line recording" hidden>France–Poland · 1:24</button>
+    </div>
     <div id="stage">
       <div id="frame"><video id="video" playsinline></video><canvas id="ink"></canvas></div>
-      <div id="empty">Open a match video to begin</div>
+      <div id="empty"><div class="courtIcon"><i></i><i></i><i></i><i></i><i></i><i></i></div><strong>Study a rally</strong><span>Open a match, then drag over the play to ask a question.</span>
+        <div><button id="openLibrary" class="primary">Browse matches</button> <button id="openFile">Open local video</button></div></div>
     </div>
     <div class="transport">
       <input id="seek" aria-label="Video position" type="range" min="0" max="1" step=".01" value="0">
       <div class="controls">
         <button id="back" title="Back 15 seconds" aria-label="Back 15 seconds">−15s</button>
-        <button id="play">Play</button>
+        <button id="play" title="Play or pause · Space">Play</button>
         <button id="forward" title="Forward 15 seconds" aria-label="Forward 15 seconds">+15s</button>
         <form id="jump">
           <input id="time" type="text" value="0:00" aria-label="Jump to time" title="Enter minutes:seconds or hours:minutes:seconds" autocomplete="off" spellcheck="false">
@@ -77,17 +101,73 @@
       <div class="controls">
         <button id="start">Mark in</button><button id="end">Mark out</button>
         <button id="loop">Loop off</button><span id="bounds"></span>
-        <button id="prepare" title="Process every tenth of a second between Mark in and Mark out">Track rally</button>
-        <button id="snip" aria-pressed="false">Select area</button>
+        <button id="prepare" title="Track the marked clip, or the next 8 seconds if you haven’t set marks">Track rally</button>
+        <button id="clearMarks" title="Clear the in and out points" hidden>Clear marks</button>
+        <button id="snip" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5m0 8v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="4"/></svg>Ask coach</button>
       </div>
     </div>
     <p id="courtStep" hidden></p>
-    <p id="status" role="status"></p>
+    <div class="feedback"><p id="status" role="status"></p><p id="tracking" role="status"></p></div>
+    <div class="study">
+      <div id="liveTeam" hidden>
+        <div class="lineups">
+          <section>
+            <div class="dialog-head"><h2 id="teamName"></h2><button id="editNear">Lineup</button></div>
+            <div id="zones" class="zones" aria-label="Current rotation, from the camera"></div>
+            <p id="nearHint"></p>
+          </section>
+          <section>
+            <div class="dialog-head"><h2 id="farName"></h2><button id="editFar">Add lineup</button></div>
+            <div id="farZones" class="zones" aria-label="Far rotation, from the camera"></div>
+            <p id="farHint"></p>
+          </section>
+        </div>
+        <div class="controls" id="manage">
+          <button id="sub">Sub / libero</button><button id="ends">Change ends</button>
+          <button id="rotate" title="Advance the near rotation manually even if already serving">Advance near R</button>
+          <button id="log" class="primary">Log receive</button>
+        </div>
+      </div>
+      <p id="watch" hidden></p>
+      <div class="prompts">
+        <strong>Film cues</strong>
+        <button data-cue="receive">Read the receive</button>
+        <button data-cue="setter">Follow the setter</button>
+        <button data-cue="block">Beat the block</button>
+        <button data-cue="board">Test my drawing</button>
+      </div>
+    </div>
+  <section id="scout">
+      <div class="dialog-head"><h2>Player rings</h2><button id="read" hidden title="Send player crops to OpenAI using API credits">Read jerseys · API</button></div>
+      <p id="readResult" role="status"></p>
+      <p id="placementHelp">Choose + and click between a player’s shoes, or set up your team for automatic proposals.</p>
+      <div id="roster"></div>
+      <div class="ringTools">
+
+      <div class="controls">
+        <button id="refit" hidden>Refit rings</button>
+        <button id="apply" hidden>Use setup</button>
+        <button id="swap" aria-pressed="false" disabled>Swap two rings</button>
+      </div>
+      <p id="setup" role="status"></p>
+      <details class="ringOptions"><summary>Tracking options</summary>
+      <label class="check"><input type="checkbox" id="reuse" checked> Reuse setup at new pauses</label>
+      <label class="check"><input type="checkbox" id="hints" checked> Show detected players</label>
+      <label class="check"><input type="checkbox" id="follow" checked> Follow movement during playback</label>
+      <label class="check"><input type="checkbox" id="lines" checked> Connect selected passers</label>
+      <button id="reset">Clear rings from here</button></details>
+      <div id="calibration">
+        <button id="calibrate">Mark court</button>
+        <label><input id="grid" type="checkbox"> Show court</label>
+      </div>
+      </div>
+      <p id="courtInfo">Mark the near court for this camera angle.</p>
+  </section>
     <section id="notebook" hidden>
-      <div class="dialog-head"><h2>Serve receive history</h2><label><input id="same" type="checkbox" checked> Same rotation</label></div>
+      <div class="dialog-head"><h2>Receive history</h2><label><input id="same" type="checkbox" checked> Same rotation</label></div>
       <p id="recap"></p>
       <div id="receives"></div>
-      <details><summary>Lineup changes</summary><div id="changes"></div></details>
+      <details><summary>Point &amp; lineup history</summary><div id="changes"></div></details>
     </section>
     <section id="notes" hidden>
       <h2>Match bookmarks</h2>
@@ -105,56 +185,24 @@
       <div class="question-body">
         <label id="areaInfo" for="question"></label>
         <textarea id="question" rows="2" required maxlength="1500" placeholder="Who covers this seam?"></textarea>
-        <button id="submit">Ask OpenAI</button>
+        <div class="ask-mode"><select id="coachMode" aria-label="Coach model"><option value="deep">Deep</option><option value="quick">Quick</option></select>
+          <button id="submit">Ask OpenAI</button></div>
+        <small>Uses API credits for nearby frames, lineups and your board. Deep can take longer and cost more.</small>
         <div id="response" hidden>
           <div class="response-actions">
             <button type="button" id="return" title="Return to this frame"></button>
             <button type="button" id="bookmark">Bookmark</button>
           </div>
           <strong id="asked"></strong>
+          <label class="followUp"><input type="checkbox" id="followUp" checked> Include this answer in my next question</label>
         </div>
         <output id="answer" aria-live="polite"></output>
         <span id="saveStatus" role="status"></span>
       </div>
     </form>
     <aside>
-      <section id="scout">
-        <div class="dialog-head"><h2 id="teamName">Match tracking</h2><button id="editTeam">Set up</button></div>
-        <p id="courtInfo">Calibrate the near court and add your lineup to follow rotations.</p>
-        <div id="liveTeam" hidden>
-          <div id="zones" aria-label="Current rotation, from the camera"></div>
-          <div class="controls">
-            <button id="rotate">Side-out</button><button id="sub">Sub / libero</button>
-          </div>
-          <div class="controls">
-            <button id="log" class="primary">Log receive</button><button id="read">Read jerseys</button>
-          </div>
-          <small>Read jerseys sends player crops to OpenAI using your credits. Check purple proposals and blue jersey readings before logging.</small>
-          <p id="readResult" role="status"></p>
-        </div>
-        <div id="calibration">
-          <button id="calibrate">Mark court</button>
-          <label><input id="grid" type="checkbox"> Show court</label>
-        </div>
-      </section>
-
-      <h2>Near-side formation</h2>
-      <p id="placementHelp">Set up once. Pause, choose a row and click between the player’s shoes. White dashes show detections.</p>
-      <div id="roster"></div>
-      <label class="check"><input type="checkbox" id="reuse" checked> Reuse setup at new pauses</label>
-      <div class="controls">
-        <button id="refit" hidden>Refit rings</button>
-        <button id="apply" hidden>Use setup</button>
-        <button id="swap" aria-pressed="false" disabled>Swap two rings</button>
-      </div>
-      <p id="setup" role="status"></p>
-      <label class="check"><input type="checkbox" id="hints" checked> Show detected players</label>
-      <label class="check"><input type="checkbox" id="follow" checked> Follow movement during playback</label>
-      <label class="check"><input type="checkbox" id="lines" checked> Connect selected passers</label>
-      <button id="reset">Clear rings from here</button><p id="tracking" role="status"></p>
-      <h2>Frame analysis</h2>
-      <p>Drag across the court to select an area. Move the box or resize it by its handles. Ask OpenAI sends nearby wide views and the selected crops using your credits.</p>
-
+      <div class="dialog-head boardTitle"><h2>Coach’s board</h2><button id="editTeam">Set up</button></div>
+      <div id="board"></div>
     </aside>
   </div>
 </main>

@@ -74,7 +74,7 @@ async function test(page,file) {
   await page.fill('#question','Compare this to the previous receive');
   await click('#submit');
   await page.waitForFunction(()=>document.querySelector('#answer').textContent==='Compared');
-  const context=JSON.parse(requests.at(-2).input[0].content).match;
+  const context=JSON.parse(requests.at(-2).input[0].content[0].text).match;
   assert.equal(context.previous[0].t,84);
   assert(!JSON.stringify(context).includes('signature'));
   assert.equal(requests.at(-1).input.at(-1).output[1].type,'input_image');
