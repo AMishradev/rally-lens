@@ -95,6 +95,8 @@ The [Paris final match sheet](https://www.federvolley.it/sites/default/files/new
 - **Mark court** uses four floor points in order. Click the left and right sidelines under the net, then the right and left baseline corners. **Show court** checks the perspective. Calibration applies to the recording. Recalibrate if the camera moves.
 - If a libero is already on court, select them and enter the regular they replaced. **Automatic libero exchanges** pairs that slot with the opposite middle. If the libero is off court, tick the same option, enter their jersey and select the middle blockers’ zones. For lineups saved before this feature, open **Lineup** and enable the option once.
 - Click **+** for the winner at the end of a rally. The app rotates only a team that gains service. The default international pattern puts the regular back in before the libero’s slot reaches the front row, keeps a serving middle on court, and brings the libero in after service loss. This is a coaching convention for a single libero covering two middles. For another system turn off automation and use **Sub / libero**.
+- **Scoring again?** Pause on the last correct lineup, such as 1:24 in the Paris recording. When the banner shows a saved change ahead, choose **Score from here → Start new log**. The new log keeps the setup, points and receives through the pause. Later events stay in the old log. Use the selector in **Match history** to switch back. Video markers, board drawings and bookmarks still belong to the recording.
+- If you press **+** with saved changes ahead, **New log + point** starts a separate log and awards the point once. **Insert into existing log** is for a missed rally and keeps all later changes. A replay uses the selected log. **Log receive** stores a snapshot and leaves the server and rotations alone.
 - **Undo** beside the point buttons removes the latest point at or before this frame. The history below the player also lets you remove an earlier event and recompute the timeline. **Advance near R** forces a clockwise near-side rotation when you have skipped points. **Change ends** exchanges the two sides. Check both lineups and the starting server for the next set. The app does not infer the score, service changes or substitutions from the film.
 
 ## Explore the court
@@ -147,6 +149,7 @@ For the MCP check, use an isolated instance with the match in its library and no
 For the other player checks use the path to the file.
 
     node checks/film-room.cjs "/path/to/match.mp4"
+    node checks/scoring.cjs "/path/to/match.mp4"
     node checks/lineup.cjs "/path/to/match.mp4"
     node checks/serve-receive.cjs "/path/to/match.mp4"
     node checks/rally-tracking.cjs "/path/to/match.mp4"

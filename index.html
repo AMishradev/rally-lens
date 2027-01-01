@@ -87,6 +87,20 @@
       <button id="resume" hidden>Resume</button>
       <button id="preset" title="Load both lineups, court and rings at 1:24 in the end-line recording" hidden>France–Poland · 1:24</button>
     </div>
+    <div id="savedScore" hidden>
+      <span id="upcoming"></span>
+      <button id="rescore">Score from here</button>
+    </div>
+    <dialog id="scoreDialog" aria-labelledby="scoreHeading">
+      <h2 id="scoreHeading"></h2>
+      <p id="scoreExplanation"></p>
+      <p>The new log keeps everything through this frame. Later points, lineup edits and receives stay in the original log. Switch logs in Match history.</p>
+      <div class="controls">
+        <button id="cancelScore" autofocus>Cancel</button>
+        <button id="insertScore">Insert into existing log</button>
+        <button id="newScore" class="primary">Start new log</button>
+      </div>
+    </dialog>
     <div id="stage">
       <div id="frame"><video id="video" playsinline></video><canvas id="ink"></canvas></div>
       <div id="empty"><div class="courtIcon"><i></i><i></i><i></i><i></i><i></i><i></i></div><strong>Study a rally</strong><span>Open a match, then drag over the play to ask a question.</span>
@@ -174,10 +188,13 @@
       <p id="courtInfo">Mark the near court for this camera angle.</p>
   </section>
     <section id="notebook" hidden>
+      <div class="dialog-head"><h2>Match history</h2>
+        <select id="scoreLogs" aria-label="Scoring log" hidden></select>
+      </div>
+      <details><summary>Point &amp; lineup history</summary><div id="changes"></div></details>
       <div class="dialog-head"><h2>Receive history</h2><label><input id="same" type="checkbox" checked> Same rotation</label></div>
       <p id="recap"></p>
       <div id="receives"></div>
-      <details><summary>Point &amp; lineup history</summary><div id="changes"></div></details>
     </section>
     <section id="notes" hidden>
       <h2>Match bookmarks</h2>

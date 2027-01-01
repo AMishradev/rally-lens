@@ -1,7 +1,7 @@
 import {calibrate, endLine, colours, isBack} from './court.js';
 import {rotationRead,receiveRead} from './reads.js';
 import {parisReceive,parisShape} from './paris.js';
-import {describePoint, numberOf, timeline, stateAt, expectedLayout, trackingPolicy, validReadings} from './match.js';
+import {describePoint, numberOf, timeline, stateAt, expectedLayout, trackingPolicy, validReadings, scoreFrom, selectLog} from './match.js';
 import {suggestions,fitLineup} from './tracker.js';
 import {eventOnce,readJerseys} from './analysis.js';
 
@@ -50,7 +50,7 @@ function miniature(receive) {
 
 export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view,detectFrame,markers,accept,show,stopEditing}) {
   let key, data, history=[], active, current={}, corners=null, reading=null;
-  let parisRecording=false,logging=false;
+  let parisRecording=false,logging=false,shownReceive;
   const time=()=>video.currentTime;
   function save(next=data,strict=false) {
     try { localStorage.setItem(key,JSON.stringify(next)); }
@@ -68,7 +68,6 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     history=timeline(data.events);
     parisRecording=id.includes(',488922127,') || /(france.*poland|poland.*france|fra.*pol[._ -])/i.test(id);
     $('preset').hidden=!parisRecording;
-    $('preset').textContent=data.events.some(e=>e.paris) ? 'Go to 1:24' : 'France–Poland · 1:24';
     active=undefined;
     corners=null;
     cancelScan();
@@ -77,7 +76,10 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
   }
   function sync(t,force=false) {
     const state=stateAt(history,t);
-    if (!force && active===state) return;
+    if (!force && active===state) {
+      if (shownReceive!==data.receives.findLast(r=>r.t<=t+.002)) renderReceives(t);
+      return;
+    }
     active=state;
     switchPaths(state);
     const examples={};
@@ -131,7 +133,7 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       $('serveLabel').textContent=(serving ? serving.team+' · '+server.label : 'Far side')+' serving';
       $('undoPoint').disabled=!lastPoint();
     }
-    renderHistory();
+    renderHistory(t);
     reset();
     view();
   }
@@ -158,6 +160,58 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
   function lastPoint() {
     return history.findLast(({event})=>event.t<=time()+.002 && event.type==='point');
   }
+  function upcoming(t) {
+    return history.find(({event})=>event.t>t+.002 && !['kit','pass'].includes(event.type));
+  }
+  function activateLog(next) {
+    const rebuilt=timeline(next.events);
+    save(next,true);
+    history=rebuilt;
+    stopEditing();
+    sync(time(),true);
+  }
+  $('scoreLogs').onchange=()=>{
+    try {
+      if (video.seeking || logging || reading || corners) throw Error('Finish the current edit or seek before switching logs.');
+      video.pause();
+      activateLog(selectLog(data,Number($('scoreLogs').value)));
+      status('Using scoring log '+data.log+'.');
+    } catch(error) {
+      $('scoreLogs').value=String(data.log);
+      status(error.message);
+    }
+  };
+  function chooseScoring(winner) {
+    if (video.seeking || logging || reading || corners || !video.videoWidth) {
+      return status('Finish the current edit or seek before scoring.');
+    }
+    video.pause();
+    const t=time(),original=data,dialog=$('scoreDialog');
+    const team=winner==='near'?active?.team:active?.far?.team || 'Far side';
+    $('scoreHeading').textContent=winner?'Point for '+team+' at '+stamp(t)+'?':'Score from '+stamp(t)+'?';
+    $('scoreExplanation').textContent=winner?
+      'There are saved changes ahead. Insert this point only if it was missing from the existing log.' :
+      active ? $('serveLabel').textContent+'. Start a new log to score the rest yourself.' :
+        'The first lineup is still ahead. Start here for a blank log, or jump to the lineup first to keep it.';
+    $('insertScore').hidden=!winner;
+    $('newScore').textContent=winner?'New log + point':'Start new log';
+    $('cancelScore').onclick=()=>dialog.close();
+    function apply(fresh) {
+      dialog.close();
+      try {
+        if (original!==data || video.seeking || !sameTime(time(),t)) throw Error('The match changed. Check the current frame before scoring.');
+        const before=active;
+        const point=winner?{type:'point',winner,t,id:crypto.randomUUID()}:null;
+        if (fresh) activateLog(scoreFrom(data,t,point));
+        else record(point,true);
+        status((fresh?'New scoring log. ':'')+(point?describePoint(before,active):'Earlier log saved in Match history.'));
+      } catch(error) {status(error.message);}
+    }
+    $('newScore').onclick=()=>apply(true);
+    $('insertScore').onclick=()=>apply(false);
+    dialog.showModal();
+  }
+  $('rescore').onclick=()=>chooseScoring();
   // Both the UI and external controllers use the same timeline validation.
   // Only the local UI can confirm edits over existing work.
   async function perform(action,args,strict,signal) {
@@ -210,6 +264,10 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     }
     if (history.some(({event})=>sameTime(event.t,t) && ['point','sideout'].includes(event.type))) {
       throw Error('Point already logged here. Undo it or advance to the next rally.');
+    }
+    if (upcoming(t)) {
+      if (strict) throw Error('Saved match changes are ahead. Choose Score from here in Rally Lens or insert the point in the existing log using the + button.');
+      return chooseScoring(args.side);
     }
     const previous=active;
     record({type:'point',winner:args.side},strict);
@@ -302,12 +360,23 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     return {action:'paris_preset',time:84,installed:!existing};
   }
   $('preset').onclick=handle('paris_preset');
-  function renderHistory() {
-    $('notebook').hidden=!history.length && !data.receives.length;
+  function renderHistory(t) {
+    const next=upcoming(t);
+    $('savedScore').hidden=!next;
+    $('upcoming').textContent=next?'Saved '+(next.event.type==='point'?'point':'lineup change')+' will replay at '+stamp(next.event.t)+'.':'';
+    $('preset').textContent=data.events.some(e=>e.paris) ? 'Go to 1:24' : 'France–Poland · 1:24';
+    $('notebook').hidden=!history.length && !data.receives.length && !data.logs?.length;
+    const picker=$('scoreLogs');
+    picker.hidden=!data.logs?.length;
+    if (!picker.hidden) {
+      const logs=[...data.logs,data].sort((a,b)=>a.log-b.log);
+      picker.replaceChildren(...logs.map(item=>new Option('Log '+item.log+' · '+item.events.filter(e=>e.type==='point').length+' pts',item.log)));
+      picker.value=String(data.log);
+    }
     $('changes').replaceChildren();
     for (const item of history.slice().reverse()) {
       const row=el('div',undefined,'controls');
-      row.append(button(stamp(item.event.t),()=>go(item.event.t)),eventTitle(item),button('Undo',()=>{
+      row.append(button(stamp(item.event.t),()=>go(item.event.t)),(item.event.t>t+.002?'Upcoming · ':'')+eventTitle(item),button('Undo',()=>{
         try {
           if (!confirm('Remove this lineup change and recompute the following rotations?')) return;
           update(data.events.filter(e=>e!==item.event));
@@ -316,12 +385,16 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
       }));
       $('changes').append(row);
     }
+    renderReceives(t);
+  }
+  function renderReceives(t) {
+    shownReceive=data.receives.findLast(r=>r.t<=t+.002);
     $('receives').replaceChildren();
-    const items=data.receives.filter(r=>!$('same').checked || !active ||
-      (r.team===active.team && r.rotation===active.rotation));
+    const items=data.receives.filter(r=>r.t<=t+.002 && (!$('same').checked || !active ||
+      (r.team===active.team && r.rotation===active.rotation)));
     $('recap').textContent=items.length ?
       'Net at top · Mint rings are passers. Click a time to review the original frame.' :
-      'Pause before contact, check the labels and choose Log receive to compare formations.';
+      'No matching receives through this frame. Log receive saves a formation without changing service.';
     for (const r of items.slice().reverse()) {
       const card=el('article'), bar=el('div',undefined,'controls');
       const before=data.receives.findLast(p=>p.t<r.t && p.rotation===r.rotation && p.team===r.team);
@@ -344,7 +417,7 @@ export function createScout({switchPaths,video,rows,stamp,seek,status,reset,view
     seek(t);
     $('stage').scrollIntoView({block:'nearest'});
   }
-  $('same').onchange=renderHistory;
+  $('same').onchange=()=>renderReceives(time());
   for (const id of ['shirt','contrast']) {
     $(id).add(new Option('Any colour','-1'));
     colours.forEach((colour,i)=>$(id).add(new Option(colour,i)));

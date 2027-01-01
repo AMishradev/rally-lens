@@ -57,6 +57,12 @@ aside{padding:14px}
 #serveLabel{font-variant-numeric:tabular-nums;font-size:14px;font-weight:625;margin-right:5px;overflow-wrap:anywhere}
 #serveLabel:before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--amber);margin-right:8px;vertical-align:1px}
 #serveLabel.near:before{background:var(--mint)}
+#savedScore{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#212931;color:var(--amber);border-radius:8px;padding:6px 10px;margin:0 0 8px;font-size:13px}
+#rescore{white-space:nowrap;padding:5px 8px}
+#scoreDialog .controls{margin-top:16px;justify-content:flex-end}
+#scoreDialog button{width:auto}
+#notebook details{margin:12px 0 16px}
+#scoreLogs{max-width:55%}
 #stage{position:relative;background:#03070b;aspect-ratio:16/9;border-radius:12px;display:grid;place-items:center;overflow:hidden;isolation:isolate}
 #frame{position:relative;max-width:100%;max-height:100%}
 video,canvas{display:block;width:100%;height:100%}

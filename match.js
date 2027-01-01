@@ -213,6 +213,23 @@ export function stateAt(history,t) {
   return history.findLast(item=>item.event.t<=t+.002)?.state || null;
 }
 
+// A scoring pass owns its events and receive samples. Keep the old pass
+// outside the active timeline so a seek cannot replay either list into it.
+export function scoreFrom(data,t,point=null) {
+  const {logs=[],log=1,...current}=data;
+  const events=current.events.filter(e=>e.t<=t+.002);
+  if (point) events.push(point);
+  return {...current,events,receives:current.receives.filter(r=>r.t<=t+.002),
+    log:logs.length+2,logs:[...logs,{...current,log}]};
+}
+
+export function selectLog(data,number) {
+  const {logs=[],...current}=data;
+  const saved=logs.find(entry=>entry.log===number);
+  if (!saved) throw Error('Choose a saved scoring log.');
+  return {...saved,logs:[...logs.filter(entry=>entry!==saved),current]};
+}
+
 export function trackingPolicy(state, corners, examples) {
   const court=corners && calibrate(corners);
   if (!state) return {court};
